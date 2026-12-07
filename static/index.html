@@ -1,0 +1,972 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>Paper Workbench · 学术论文精修与审稿回复工作台</title>
+<link rel="stylesheet" href="/style.css?v=1">
+</head>
+<body>
+<div class="app-shell" id="app-shell" data-mode="revision" data-mobile="list">
+  <!-- Unified Translucent Optical Lacquer Topbar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" id="brand-mark" aria-hidden="true">PW</div>
+      <div class="brand-text">
+        <div class="brand-name-row">
+          <span class="brand-name" id="brand-name">Paper Workbench</span>
+          <span class="brand-sep">·</span>
+          <span class="brand-venue" id="brand-venue">LaTeX Manuscript</span>
+        </div>
+        <div class="brand-caption">
+          <button class="backend-pill" id="btn-backend-pill" title="切换 LaTeX 后端或选择 TexLite 项目">
+            <span class="backend-dot" id="backend-dot"></span>
+            <span id="backend-label">Local TeX</span>
+          </button>
+          <a class="backend-ext" id="backend-open-link" target="_blank" rel="noopener" hidden title="在新标签页打开远端项目">打开 ↗</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Center Dual-Mode Segmented Switcher -->
+    <nav class="mode-switcher" id="mode-switcher" role="tablist" aria-label="工作台模式">
+      <button class="mode-tab" role="tab" data-app-mode="revision" aria-selected="true" title="论文精修模式 (Alt+1)">
+        <svg class="icon" viewBox="0 0 20 20"><path d="M4.5 15.5h3l8.2-8.2-3-3-8.2 8.2v3zM11.6 5.4l3 3"/></svg>
+        <span>论文精修 <small>Revision</small></span>
+      </button>
+      <button class="mode-tab" role="tab" data-app-mode="rebuttal" aria-selected="false" title="审稿回复模式 (Alt+2)">
+        <svg class="icon" viewBox="0 0 20 20"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h9A1.5 1.5 0 0 1 16 5.5v6A1.5 1.5 0 0 1 14.5 13H9l-3.5 3v-3H5.5A1.5 1.5 0 0 1 4 11.5z"/></svg>
+        <span>审稿回复 <small>Rebuttal</small></span>
+      </button>
+    </nav>
+
+    <!-- Right Global + Mode Actions -->
+    <div class="top-actions">
+      <span class="save-status" id="save-status" role="status" aria-live="polite">正在连接…</span>
+
+      <!-- Global Platform Controls -->
+      <button class="btn btn-subtle btn-pill-compact" id="btn-skills" title="选择写作与审稿 Skills（同步生效于 MCP 与 Codex）">
+        <svg class="icon" viewBox="0 0 20 20"><path d="m10 3 2 4.5 4.8.7-3.5 3.4.8 4.9L10 14.2 5.9 16.5l.8-4.9-3.5-3.4L8 7.5z"/></svg>
+        <span class="hide-md">Skills</span>
+        <span class="count-pill" id="skills-count-badge">0</span>
+      </button>
+      <button class="btn btn-quiet btn-pill-compact" id="btn-issues" title="记录使用中的问题与流程摩擦（自动写入 usage_issues.md）">
+        <svg class="icon" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6.5v4.2M10 13.5h.01"/></svg>
+        <span class="hide-lg">问题</span>
+        <span class="count-pill count-pill-muted" id="issues-count-badge" hidden>0</span>
+      </button>
+      <button class="btn btn-quiet btn-pill-compact" id="btn-mcp" title="查看 MCP 服务地址、工具列表与一键接入配置">
+        <span class="mono-mini">MCP</span>
+      </button>
+
+      <span class="top-divider"></span>
+
+      <!-- Revision Mode Actions -->
+      <div class="mode-actions" id="rev-top-actions">
+        <button class="btn btn-quiet" id="btn-sync" title="从当前 LaTeX 后端拉取最新 .tex 并校验锚点">
+          <svg class="icon" viewBox="0 0 20 20"><path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6M16.5 3.5v3.5H13"/></svg>
+          <span class="hide-md">同步</span>
+        </button>
+        <button class="btn btn-quiet" id="btn-comments" title="查看并回复 TexLite / Overleaf / 本地行内审阅评论">
+          <svg class="icon" viewBox="0 0 20 20"><path d="M4.5 5.5h11v7.5H9l-3 2.5V13H4.5z"/></svg>
+          <span class="hide-lg">评论</span>
+        </button>
+        <button class="btn btn-quiet" id="btn-pdf" title="站内预览最新编译的 PDF">
+          <svg class="icon" viewBox="0 0 20 20"><path d="M6 2.8h5.6L15.8 7v10.2H6z"/><path d="M11.6 2.8V7h4.2M8.2 11h5.4M8.2 13.8h3.6"/></svg>
+          <span class="hide-md">PDF</span>
+        </button>
+        <button class="btn btn-amber-soft" id="btn-zh-sync-list" hidden title="查看中文已改、待同步英文 LaTeX 的段落">
+          <span>待译</span>
+          <span class="push-badge amber-badge" id="zh-sync-badge">0</span>
+        </button>
+        <div class="menu-wrap">
+          <button class="btn btn-quiet" id="btn-more" aria-haspopup="true" aria-expanded="false">
+            <span class="hide-md">更多</span>
+            <svg class="icon icon-xs" viewBox="0 0 16 16"><path d="M4.5 6.2 8 9.8l3.5-3.6"/></svg>
+          </button>
+          <div class="popover-menu" id="more-menu" hidden>
+            <button id="act-backend-switch">切换 LaTeX 后端 / 选择项目…</button>
+            <button id="act-history">推送与编译历史</button>
+            <button id="act-compile-only">仅触发 LaTeX 编译</button>
+            <div class="menu-divider"></div>
+            <button id="act-export-md">导出修订报告 · Markdown</button>
+            <button id="act-export-json">下载状态备份 · JSON</button>
+            <button id="act-import-json">恢复状态备份 · JSON</button>
+            <div class="menu-divider"></div>
+            <button id="act-reload-ms">重载稿件目录</button>
+          </div>
+        </div>
+        <button class="btn btn-primary" id="btn-push">
+          <svg class="icon" viewBox="0 0 20 20"><path d="M10 14V4m-3.6 3.6L10 4l3.6 3.6M4 15.5h12"/></svg>
+          <span>推送</span>
+          <span class="push-badge" id="push-count-badge">0</span>
+        </button>
+        <input type="file" id="import-file" accept=".json,application/json" hidden>
+      </div>
+
+      <!-- Rebuttal Mode Actions -->
+      <div class="mode-actions" id="reb-top-actions" hidden>
+        <button class="btn btn-subtle" id="reb-btn-materials">审稿材料</button>
+        <div class="menu-wrap">
+          <button class="btn btn-quiet" id="reb-btn-backup" aria-haspopup="true" aria-expanded="false">
+            <span>备份</span>
+            <svg class="icon icon-xs" viewBox="0 0 16 16"><path d="M4.5 6.2 8 9.8l3.5-3.6"/></svg>
+          </button>
+          <div class="popover-menu" id="reb-backup-menu" hidden>
+            <button id="reb-export-backup">下载写作备份 · JSON</button>
+            <button id="reb-import-trigger">恢复写作备份 · JSON</button>
+            <div class="menu-divider"></div>
+            <button id="reb-download-html">导出离线单文件网页 · HTML</button>
+          </div>
+        </div>
+        <button class="btn btn-primary" id="reb-btn-export">
+          <svg class="icon" viewBox="0 0 20 20"><path d="M10 3v9m-3-3 3 3 3-3M4 13v4h12v-4"/></svg>
+          <span>导出回复</span>
+        </button>
+        <input type="file" id="reb-import-backup" accept=".json,application/json" hidden>
+      </div>
+    </div>
+  </header>
+
+  <!-- ====================================================================== -->
+  <!-- MODE 1: REVISION STUDIO                                                -->
+  <!-- ====================================================================== -->
+  <div class="mode-view" id="view-revision">
+    <div class="section-bar">
+      <nav class="section-nav" id="section-nav" role="tablist" aria-label="论文目录"></nav>
+      <div class="overall-progress">
+        <div class="progress-stats">
+          <span>已确认 <b id="stat-approved">0</b> / <span id="stat-proposed">0</span></span>
+          <span class="sep">·</span>
+          <span>已推送 <b id="stat-pushed">0</b></span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+      </div>
+    </div>
+
+    <div class="mobile-toggle">
+      <button id="mob-list" aria-pressed="true">文章修改目录</button>
+      <button id="mob-detail" aria-pressed="false">修订审阅</button>
+    </div>
+
+    <main class="workspace">
+      <aside class="panel outline-panel" aria-label="文章修改目录">
+        <div class="outline-head">
+          <div>
+            <div class="kicker">MANUSCRIPT DIRECTORY</div>
+            <h1 class="panel-title">文章修改目录 <small id="list-count"></small></h1>
+          </div>
+          <button class="btn btn-sm btn-subtle" id="btn-approve-section" title="将当前视图中有修订提案的段落全部标为已确认">全部确认</button>
+        </div>
+
+        <div class="outline-controls">
+          <div class="search-capsule">
+            <svg class="icon" viewBox="0 0 20 20"><circle cx="8.8" cy="8.8" r="5.3"/><path d="m12.8 12.8 4 4"/></svg>
+            <input id="search-input" type="search" placeholder="搜索段落标题、原文、修改内容或批注…" autocomplete="off">
+            <button id="search-clear" class="search-clear" hidden aria-label="清空">×</button>
+          </div>
+          <div class="control-row">
+            <div class="segment" id="filter-segment" role="group" aria-label="筛选范围">
+              <button data-filter="all" aria-pressed="true">全文</button>
+              <button data-filter="proposed" aria-pressed="false">有修改</button>
+              <button data-filter="pending" aria-pressed="false">待审</button>
+              <button data-filter="approved" aria-pressed="false">已确认</button>
+              <button data-filter="pushed" aria-pressed="false">已推送</button>
+            </div>
+            <div class="segment" id="lang-segment" role="group" aria-label="对照语言">
+              <button data-lang="both" aria-pressed="true">中英</button>
+              <button data-lang="zh" aria-pressed="false">中文</button>
+              <button data-lang="en" aria-pressed="false">EN</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="outline-list" id="outline-list" tabindex="0"></div>
+
+        <div class="outline-foot">
+          <span class="legend-inline">
+            <span class="leg-red">原文标红</span>
+            <span>修改处</span>
+            <span class="dot">·</span>
+            <span class="leg-bold">新文加粗</span>
+            <span>改动处</span>
+          </span>
+          <span class="kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> <kbd>A</kbd> 确认</span>
+        </div>
+      </aside>
+
+      <section class="panel inspector-panel" id="inspector-panel" aria-label="修订审阅与确认区">
+        <div class="inspector-sticky">
+          <div class="inspector-crumb-row">
+            <div class="crumb-left">
+              <span class="crumb-sec" id="ins-section">Section</span>
+              <span class="crumb-arrow">›</span>
+              <span class="crumb-code" id="ins-code">-</span>
+              <span class="crumb-line" id="ins-line">-</span>
+              <span class="anchor-pill" id="ins-anchor-pill" hidden></span>
+            </div>
+            <div class="decision-bar" role="group" aria-label="审定结论">
+              <button class="btn btn-sm btn-subtle" id="btn-rev-skill-prompt" title="复制当前段落 + 已选 Active Skills 组合提示词">
+                <svg class="icon icon-xs" viewBox="0 0 20 20"><path d="m10 3 2 4.5 4.8.7-3.5 3.4.8 4.9L10 14.2 5.9 16.5l.8-4.9-3.5-3.4L8 7.5z"/></svg>
+                <span>复制段落+Skill提示词</span>
+              </button>
+              <button class="dec-btn dec-approve" id="btn-mark-approved" title="确认采用此修订并加入推送清单 (快捷键 A)">
+                <svg class="icon" viewBox="0 0 20 20"><path d="M4.5 10.5 8.2 14.2 15.8 6.4"/></svg>
+                <span>确认修改</span>
+              </button>
+              <button class="dec-btn dec-rework" id="btn-mark-rework" title="标记为需再改并填写批注 (快捷键 N)">
+                <svg class="icon" viewBox="0 0 20 20"><path d="M4.5 10a5.5 5.5 0 1 1 1.6 3.9M4.5 14v-4h4"/></svg>
+                <span>需再改</span>
+              </button>
+              <button class="dec-btn dec-keep" id="btn-mark-keep" title="保持原文不变">
+                <span>暂不改</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="inspector-title-row">
+            <h2 class="inspector-title" id="ins-title">加载中…</h2>
+            <div class="view-toolbar">
+              <div class="segment" id="view-segment" role="group" aria-label="对比视图">
+                <button data-view="stacked" aria-pressed="true">上下对照</button>
+                <button data-view="inline" aria-pressed="false">行内修订</button>
+                <button data-view="side" aria-pressed="false">左右双栏</button>
+              </div>
+              <div class="toggle-group">
+                <button class="chip-toggle" id="tog-strike" aria-pressed="false" title="为标红原文添加删除线">删除线</button>
+                <button class="chip-toggle" id="tog-tint" aria-pressed="true" title="为加粗新文保留极淡蓝底衬">淡蓝底</button>
+                <button class="chip-toggle" id="tog-clean-tex" aria-pressed="true" title="将英文 \\cite{} 折叠为简洁胶囊，不影响推送源码">净读 LaTeX</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Rebuttal -> Revision Reverse Bridge Chips -->
+          <div class="bridge-strip" id="ins-linked-rebuttals" hidden></div>
+        </div>
+
+        <div class="inspector-scroll" id="inspector-scroll">
+          <div class="diff-canvas" id="diff-canvas">
+            <!-- Block 1: Chinese Direct Editing Studio (IME-Safe) -->
+            <section class="lang-block zh-studio" id="zh-studio">
+              <div class="lang-block-head">
+                <div class="lang-title">
+                  <span class="lang-tag">ZH</span>
+                  <span>中文正文 · 可直接修改</span>
+                  <span class="sync-pill" id="zh-sync-pill" hidden>中文已改 · 待同步英文</span>
+                </div>
+                <div class="lang-stats">
+                  <span id="zh-diff-stats"></span>
+                  <button class="btn btn-sm btn-quiet" id="btn-load-orig-zh">从原文重改</button>
+                  <button class="btn btn-sm btn-quiet" id="btn-load-ai-zh" hidden>载入拟改初稿</button>
+                  <button class="btn btn-sm btn-quiet" id="btn-toggle-orig-zh" aria-pressed="false">校对原稿译文</button>
+                </div>
+              </div>
+
+              <div class="orig-override-box" id="orig-zh-editor-wrap" hidden>
+                <div class="orig-override-head">
+                  <span><strong>校对中文原稿基准</strong>（不影响 LaTeX 英文匹配锚点）</span>
+                  <button class="btn btn-sm btn-quiet" id="btn-reset-orig-zh">恢复默认译文</button>
+                </div>
+                <textarea id="orig-zh-editor" class="direct-zh-textarea orig-textarea" rows="4" placeholder="中文原稿基准…"></textarea>
+              </div>
+
+              <div class="zh-diff-host" id="zh-diff-host"></div>
+
+              <div class="diff-card direct-edit-card" id="zh-direct-card">
+                <div class="diff-card-head">
+                  <span class="diff-label">
+                    <span class="label-dot dot-edit"></span>
+                    <span id="zh-editor-label">直接编辑中文（输入法安全，自动保存，实时生成标红原稿与加粗新文）</span>
+                  </span>
+                  <div class="card-head-actions">
+                    <button class="btn btn-sm btn-quiet" id="btn-copy-zh">复制中文</button>
+                  </div>
+                </div>
+                <textarea id="zh-inline-editor" class="direct-zh-textarea" rows="5" placeholder="直接点击这里修改中文正文…"></textarea>
+              </div>
+            </section>
+
+            <!-- Block 2: English LaTeX Studio -->
+            <section class="lang-block en-studio" id="en-studio">
+              <div class="lang-block-head">
+                <div class="lang-title">
+                  <span class="lang-tag">EN · LaTeX</span>
+                  <span>英文 LaTeX 推送文本</span>
+                </div>
+                <div class="lang-stats">
+                  <span id="en-diff-stats"></span>
+                  <button class="btn btn-sm btn-quiet" id="btn-mark-en-synced" hidden>标为已同步</button>
+                  <button class="btn btn-sm btn-quiet" id="btn-toggle-en-edit" aria-pressed="false">编辑英文 LaTeX</button>
+                  <button class="btn btn-sm btn-quiet" id="btn-reset-en" hidden>恢复英文拟改</button>
+                </div>
+              </div>
+
+              <div class="en-diff-host" id="en-diff-host"></div>
+
+              <div class="diff-card direct-edit-card" id="en-direct-card" hidden>
+                <div class="diff-card-head">
+                  <span class="diff-label">
+                    <span class="label-dot dot-edit"></span>
+                    <span>直接编辑英文 LaTeX（推送至 TexLite / Overleaf / Local 的真实源码）</span>
+                  </span>
+                  <div class="card-head-actions">
+                    <button class="btn btn-sm btn-quiet" id="btn-copy-en">复制 LaTeX</button>
+                  </div>
+                </div>
+                <textarea id="en-inline-editor" class="direct-zh-textarea mono-area" rows="7" lang="en" spellcheck="true"></textarea>
+              </div>
+            </section>
+          </div>
+
+          <div class="meta-card" id="rationale-card">
+            <div class="meta-card-head">
+              <span class="kicker">CHANGE SUMMARY &amp; EVIDENCE</span>
+              <span class="meta-subtitle">修改要点与实证核验</span>
+            </div>
+            <ul class="change-list" id="change-list"></ul>
+            <div class="evidence-box" id="evidence-box" hidden></div>
+          </div>
+
+          <div class="note-card">
+            <div class="note-head">
+              <div>
+                <span class="kicker">REVIEW NOTE</span>
+                <span class="note-subtitle">审阅批注（自动保存，可通过 MCP 交由 AI 助手协同处理）</span>
+              </div>
+              <span class="note-saved" id="note-saved"></span>
+            </div>
+            <textarea id="owner-note" rows="3" placeholder="在这里写下您对这一段的修改意见…"></textarea>
+          </div>
+
+          <div class="inspector-nav-foot">
+            <button class="btn btn-subtle" id="btn-prev">← 上一段</button>
+            <button class="btn btn-subtle" id="btn-next">下一段 →</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- MODE 2: REBUTTAL STUDIO                                                -->
+  <!-- ====================================================================== -->
+  <div class="mode-view" id="view-rebuttal" hidden>
+    <div class="section-bar">
+      <nav class="section-nav" id="reb-reviewer-nav" role="tablist" aria-label="选择审稿人"></nav>
+      <div class="overall-progress">
+        <div class="progress-stats">
+          <span>审稿人进度 <b id="reb-progress-label">0 / 0</b></span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="reb-progress-fill"></div></div>
+      </div>
+    </div>
+
+    <div class="mobile-toggle">
+      <button id="reb-mob-reviews" aria-pressed="true">审稿意见</button>
+      <button id="reb-mob-editor" aria-pressed="false">写回复</button>
+    </div>
+
+    <main class="workspace workspace-rebuttal">
+      <!-- Left: Reviewer Comments -->
+      <aside class="panel outline-panel" aria-label="左侧审稿人意见">
+        <div class="outline-head">
+          <div>
+            <div class="kicker">REVIEWER COMMENTS</div>
+            <h1 class="panel-title">审稿意见 <small id="reb-left-count"></small></h1>
+          </div>
+          <div class="reb-head-btns">
+            <button class="btn btn-sm btn-subtle" id="reb-copy-all">复制全部</button>
+            <button class="btn btn-sm btn-quiet" id="reb-jump-selected">定位当前 ↗</button>
+          </div>
+        </div>
+        <div class="reb-reviewer-meta" id="reb-reviewer-meta"></div>
+        <div class="outline-controls">
+          <div class="search-capsule">
+            <svg class="icon" viewBox="0 0 20 20"><circle cx="8.8" cy="8.8" r="5.3"/><path d="m12.8 12.8 4 4"/></svg>
+            <input id="reb-search-input" type="search" placeholder="搜索这位审稿人的意见…" autocomplete="off">
+            <button id="reb-search-clear" class="search-clear" hidden aria-label="清空">×</button>
+          </div>
+          <div class="control-row">
+            <div class="segment" id="reb-filter-control" role="group" aria-label="意见范围">
+              <button data-reb-filter="all" aria-pressed="true">全部意见</button>
+              <button data-reb-filter="issues" aria-pressed="false">不足与问题</button>
+            </div>
+            <div class="segment" id="reb-lang-control" role="group" aria-label="原文语言">
+              <button data-reb-lang="both" aria-pressed="true">中英</button>
+              <button data-reb-lang="zh" aria-pressed="false">中文</button>
+              <button data-reb-lang="en" aria-pressed="false">EN</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="outline-list reb-review-list" id="reb-review-list" tabindex="0"></div>
+
+        <div class="outline-foot">
+          <span id="reb-left-foot-label">原文完整保留 · 橙色卡片为 Weakness 不足</span>
+          <span>框选可复制 · 可关联论文段落</span>
+        </div>
+      </aside>
+
+      <!-- Right: Rebuttal Editor & Consolidation Studio -->
+      <section class="panel inspector-panel" aria-label="右侧当前审稿人的回复编辑区">
+        <div class="inspector-sticky reb-editor-bar">
+          <div class="reb-mode-row">
+            <div class="segment" id="reb-editor-mode-control" role="group" aria-label="回复编辑模式">
+              <button data-reb-mode="point" aria-pressed="true">最终版 / 工作区</button>
+              <button data-reb-mode="summary" aria-pressed="false" id="reb-tab-summary-label">英文翻译 · 1500字符</button>
+            </div>
+            <div class="reb-mode-right">
+              <button class="btn btn-sm btn-subtle" id="btn-reb-skill-prompt" title="复制当前审稿人意见与回复 + 已选 Active Skills 提示词">
+                <svg class="icon icon-xs" viewBox="0 0 20 20"><path d="m10 3 2 4.5 4.8.7-3.5 3.4.8 4.9L10 14.2 5.9 16.5l.8-4.9-3.5-3.4L8 7.5z"/></svg>
+                <span>复制回复+Skill提示词</span>
+              </button>
+              <select class="status-select" id="reb-status-select" aria-label="当前审稿人的回复状态">
+                <option value="todo">未开始</option>
+                <option value="writing">写作中</option>
+                <option value="done">已完成</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="empty-workspace" id="reb-empty-workspace" hidden>
+          <div class="empty-icon">✎</div>
+          <h2>从审稿意见开始</h2>
+          <p>添加审稿人并粘贴意见，即可在右侧编写「最终版 / 工作区」，并关联论文精修段落。</p>
+          <button class="btn btn-primary" id="reb-empty-add">添加审稿材料</button>
+        </div>
+
+        <!-- Sub-view A: Final + Scratchpad -->
+        <div class="inspector-scroll" id="reb-point-workspace">
+          <div class="reb-title-strip">
+            <div>
+              <div class="kicker" id="reb-editor-breadcrumb">REVIEWER RESPONSE</div>
+              <h2 class="inspector-title" id="reb-editor-title">回复草稿</h2>
+            </div>
+            <span class="reb-entry-pos" id="reb-entry-position"></span>
+          </div>
+
+          <!-- Linked Revision Paragraphs Bridge Summary -->
+          <div class="bridge-card" id="reb-linked-summary" hidden>
+            <div class="bridge-card-head">
+              <span class="kicker">LINKED MANUSCRIPT REVISIONS</span>
+              <span class="meta-subtitle">此审稿人关联的论文修订段落（点击一键跳转精修）</span>
+            </div>
+            <div class="bridge-chips" id="reb-linked-summary-chips"></div>
+          </div>
+
+          <section class="lang-block reb-final-block">
+            <div class="lang-block-head">
+              <div class="lang-title">
+                <span class="lang-tag tag-blue">01</span>
+                <span>最终版 Final（英文翻译与提交的唯一事实来源）</span>
+              </div>
+              <div class="lang-stats">
+                <span id="reb-zh-count">0 字符</span>
+                <button class="btn btn-sm btn-quiet" id="reb-copy-zh">复制</button>
+              </div>
+            </div>
+            <div class="diff-card direct-edit-card">
+              <textarea id="reb-reply-zh" class="direct-zh-textarea" rows="7" placeholder="在这里填写确定采用的中文完整回应（每位审稿人一份完整回复）…"></textarea>
+            </div>
+          </section>
+
+          <section class="lang-block">
+            <div class="lang-block-head">
+              <div class="lang-title">
+                <span class="lang-tag">02</span>
+                <span>工作区 Scratchpad（分析、实验证据、备选措辞，不限字数）</span>
+              </div>
+              <div class="lang-stats">
+                <span id="reb-ws-count">0 字符</span>
+                <button class="btn btn-sm btn-quiet" id="reb-copy-ws">复制</button>
+              </div>
+            </div>
+            <div class="diff-card">
+              <textarea id="reb-reply-ws" class="direct-zh-textarea" rows="7" placeholder="在这里记录实验数据核验、逐句拆解、待办事项和备选表述…"></textarea>
+            </div>
+          </section>
+
+          <div class="translation-banner">
+            <div>
+              <strong>英文提交稿与严格字符检测</strong>
+              <p id="reb-trans-hint">将当前审稿人的「最终版」整理或翻译为限额内的英文回复，空格、标点与换行均严格计入。</p>
+            </div>
+            <button class="btn btn-primary" id="reb-open-translation">进入英文提交稿 →</button>
+          </div>
+
+          <details class="meta-card ref-details" id="reb-legacy-reference">
+            <summary>原逐条草稿与参考信息（只读）</summary>
+            <div id="reb-legacy-drafts" class="legacy-drafts-body"></div>
+          </details>
+        </div>
+
+        <!-- Sub-view B: Consolidated English + Strict Character Limit -->
+        <div class="inspector-scroll" id="reb-summary-workspace" hidden>
+          <div class="reb-title-strip">
+            <div>
+              <div class="kicker">ENGLISH SUBMISSION &amp; CHAR BUDGET</div>
+              <h2 class="inspector-title">英文提交稿与严格字符检测</h2>
+            </div>
+            <div class="reb-summary-nav" id="reb-summary-reviewer-nav"></div>
+          </div>
+
+          <div class="limit-callout" id="reb-limit-callout">
+            <strong id="reb-limit-strong">每位审稿人：1500 个英文字符</strong>
+            <span>统计采用 Unicode 代码点长度，空格、标点符号与换行符全部计入；超限时禁止复制与导出，原文绝不自动截断。</span>
+          </div>
+
+          <div class="codex-box">
+            <div class="codex-box-top">
+              <div>
+                <div class="codex-title" id="reb-source-info">使用当前审稿人的完整最终版</div>
+                <div class="codex-sub" id="reb-gen-status" role="status" aria-live="polite"></div>
+              </div>
+              <button class="btn btn-primary" id="reb-generate-summary">Codex 整合翻译（≤1500字符）</button>
+            </div>
+            <details class="ref-details compact-details">
+              <summary>预览用于翻译的中文最终版素材</summary>
+              <pre class="source-preview-pre" id="reb-source-preview"></pre>
+            </details>
+          </div>
+
+          <div class="stale-banner" id="reb-summary-stale" hidden>
+            ⚠ 检测到「最终版」已有更新，建议重新整理英文提交稿（当前稿件会自动归档至历史版本）。
+          </div>
+
+          <section class="lang-block">
+            <div class="lang-block-head">
+              <div class="lang-title">
+                <span class="lang-tag tag-blue">EN</span>
+                <span>英文提交稿（可直接编辑或粘贴检测字符数）</span>
+              </div>
+              <div class="lang-stats">
+                <span class="char-counter" id="reb-summary-en-count">0 / 1500 字符</span>
+                <button class="btn btn-sm btn-subtle" id="reb-copy-summary-en">复制英文</button>
+              </div>
+            </div>
+            <div class="diff-card direct-edit-card" id="reb-en-card">
+              <textarea id="reb-summary-en" class="direct-zh-textarea en-serif-area" rows="9" lang="en" spellcheck="true" placeholder="点击上方 Codex 整合，通过 MCP 写入，或直接在此编写/粘贴英文回复…"></textarea>
+            </div>
+            <div class="limit-feedback" id="reb-limit-feedback" role="status" aria-live="polite"></div>
+          </section>
+
+          <section class="lang-block">
+            <div class="lang-block-head">
+              <div class="lang-title">
+                <span class="lang-tag">ZH</span>
+                <span>逐句中文对照</span>
+              </div>
+              <div class="lang-stats">
+                <span id="reb-summary-zh-count">0 字符</span>
+                <button class="btn btn-sm btn-quiet" id="reb-copy-summary-zh">复制中文</button>
+              </div>
+            </div>
+            <div class="diff-card">
+              <textarea id="reb-summary-zh" class="direct-zh-textarea" rows="7" placeholder="与英文提交稿逐句对应的中文对照，便于提交前核对事实边界…"></textarea>
+            </div>
+          </section>
+
+          <div class="summary-foot-row">
+            <span class="muted">提交前请核对所有数值、限定条件与字符数。</span>
+            <button class="btn btn-subtle" id="reb-export-summary">导出此审稿人 Markdown</button>
+          </div>
+
+          <details class="meta-card ref-details" id="reb-summary-history">
+            <summary>整合历史版本（最近 20 版，一键回滚）</summary>
+            <div id="reb-summary-history-list" class="history-list-inner"></div>
+          </details>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- ======================================================================== -->
+<!-- DIALOGS                                                                  -->
+<!-- ======================================================================== -->
+
+<!-- 1. LaTeX Backend & TexLite Project Switcher Dialog -->
+<dialog id="backend-dialog" class="apple-dialog">
+  <div class="dialog-head">
+    <div>
+      <div class="kicker">PLUGGABLE LATEX BACKEND</div>
+      <h2>LaTeX 后端与项目连接设置</h2>
+    </div>
+    <button class="btn btn-quiet btn-sm" data-close="backend-dialog" aria-label="关闭">✕</button>
+  </div>
+  <div class="dialog-body">
+    <p class="dialog-lead">选择当前工作台连接的 LaTeX 引擎。凭据仅在服务端读取，绝不会发送至浏览器。</p>
+    <div class="backend-cards" id="backend-cards"></div>
+    <div class="backend-detail-box" id="backend-project-picker" hidden>
+      <label class="opt-input">
+        <span id="backend-picker-label">选择 TexLite 远端项目</span>
+        <div class="inline-field-row">
+          <select id="backend-project-select"></select>
+          <button class="btn btn-subtle btn-sm" id="btn-refresh-projects">刷新列表</button>
+        </div>
+      </label>
+    </div>
+    <div class="backend-detail-box" id="backend-local-picker" hidden>
+      <label class="opt-input">
+        <span>本地 .tex 目录或文件路径（100% 离线读写与备份）</span>
+        <input type="text" id="backend-local-path" placeholder="例如 ./data/main.tex 或本地项目路径">
+      </label>
+    </div>
+  </div>
+  <div class="dialog-actions">
+    <button class="btn btn-subtle" data-close="backend-dialog">取消</button>
+    <button class="btn btn-primary" id="btn-apply-backend">应用并切换</button>
+  </div>
+</dialog>
+
+<!-- 2. Inline LaTeX Comments Viewer & Replier -->
+<dialog id="comments-dialog" class="apple-dialog dialog-med">
+  <div class="dialog-head">
+    <div>
+      <div class="kicker">INLINE REVIEW COMMENTS</div>
+      <h2 id="comments-dialog-title">LaTeX 行内审阅评论</h2>
+    </div>
+    <div class="dialog-head-actions">
+      <button class="btn btn-sm btn-subtle" id="btn-refresh-comments">刷新</button>
+      <button class="btn btn-quiet btn-sm" data-close="comments-dialog" aria-label="关闭">✕</button>
+    </div>
+  </div>
+  <div class="dialog-body" id="comments-body"></div>
+  <div class="dialog-actions">
+    <button class="btn btn-primary" data-close="comments-dialog">完成</button>
+  </div>
+</dialog>
+
+<!-- 3. Built-in Skills Selector & Custom Skill Drawer -->
+<dialog id="skills-dialog" class="apple-dialog dialog-med">
+  <div class="dialog-head">
+    <div>
+      <div class="kicker">ACTIVE SKILLS REGISTRY</div>
+      <h2>写作与审稿 Skill 选择器</h2>
+    </div>
+    <div class="dialog-head-actions">
+      <button class="btn btn-sm btn-subtle" id="btn-skills-refresh">重新扫描</button>
+      <button class="btn btn-quiet btn-sm" data-close="skills-dialog" aria-label="关闭">✕</button>
+    </div>
+  </div>
+  <div class="dialog-body">
+    <p class="dialog-lead">勾选启用的 Skill 会持久化在工作台配置中，并实时生效于 <strong>MCP 工具</strong>、<strong>Codex 审稿整理</strong> 以及 <strong>一键复制提示词</strong>。</p>
+    <div class="skills-list" id="skills-list"></div>
+
+    <details class="meta-card ref-details" id="custom-skill-details">
+      <summary>＋ 添加自定义 Skill（保存至 data/custom_skills/，不污染 Git）</summary>
+      <div class="custom-skill-form">
+        <div class="two-col">
+          <label class="opt-input"><span>Skill 标识名（英文短横线）</span><input id="cs-name" placeholder="例如 my-venue-style"></label>
+          <label class="opt-input"><span>适用模式</span><select id="cs-scope"><option value="both">论文精修 & 审稿回复</option><option value="revision">仅论文精修</option><option value="rebuttal">仅审稿回复</option></select></label>
+        </div>
+        <label class="opt-input"><span>一句话说明</span><input id="cs-desc" placeholder="描述该 Skill 的核心写作原则"></label>
+        <label class="opt-input"><span>Skill 规则正文（Markdown 或完整 SKILL.md）</span><textarea id="cs-body" rows="6" placeholder="## Core Rules&#10;1. ..."></textarea></label>
+        <div class="form-foot-right">
+          <button class="btn btn-primary btn-sm" id="btn-save-custom-skill">保存并启用</button>
+        </div>
+      </div>
+    </details>
+  </div>
+  <div class="dialog-actions">
+    <button class="btn btn-subtle" data-close="skills-dialog">关闭</button>
+    <button class="btn btn-primary" id="btn-save-skills">保存已选 Skills</button>
+  </div>
+</dialog>
+
+<!-- 4. Usage Issues Log Dialog -->
+<dialog id="issues-dialog" class="apple-dialog dialog-med">
+  <div class="dialog-head">
+    <div>
+      <div class="kicker">USAGE ISSUE &amp; FRICTION LOG</div>
+      <h2>使用问题记录（用于持续迭代）</h2>
+    </div>
+    <div class="dialog-head-actions">
+      <a class="btn btn-sm btn-subtle" href="/api/issues/export" download="usage_issues.md">下载 Markdown</a>
+      <button class="btn btn-quiet btn-sm" data-close="issues-dialog" aria-label="关闭">✕</button>
+    </div>
+  </div>
+  <div class="dialog-body">
+    <div class="issue-form">
+      <div class="two-col">
+        <label class="opt-input"><span>问题简述（5 秒快速记录）</span><input id="iss-title" placeholder="例如：行内 Diff 视图下公式折行不够清晰"></label>
+        <div class="two-col compact-col">
+          <label class="opt-input"><span>模块</span><select id="iss-mode"><option value="revision">论文精修</option><option value="rebuttal">审稿回复</option><option value="latex">LaTeX/TexLite</option><option value="skills">Skills</option><option value="mcp">MCP</option><option value="ui">界面交互</option></select></label>
+          <label class="opt-input"><span>严重程度</span><select id="iss-sev"><option value="low">低</option><option value="medium" selected>中</option><option value="high">高</option><option value="blocker">阻塞</option></select></label>
+        </div>
+      </div>
+      <label class="opt-input"><span>当前上下文（自动填充）</span><input id="iss-context" readonly></label>
+      <label class="opt-input"><span>详细说明或期望改进</span><textarea id="iss-notes" rows="3" placeholder="可选：记录复现步骤或期望的交互细节…"></textarea></label>
+      <div class="form-foot-right">
+        <button class="btn btn-primary btn-sm" id="btn-submit-issue">记录到 usage_issues.md</button>
+      </div>
+    </div>
+    <div class="issues-list" id="issues-list"></div>
+  </div>
+  <div class="dialog-actions">
+    <button class="btn btn-primary" data-close="issues-dialog">完成</button>
+  </div>
+</dialog>
+
+<!-- 5. MCP Integration Guide Dialog -->
+<dialog id="mcp-dialog" class="apple-dialog dialog-med">
+  <div class="dialog-head">
+    <div>
+      <div class="kicker">MODEL CONTEXT PROTOCOL · JSON-RPC 2.0</div>
+      <h2>MCP 接入指引（零依赖标准协议）</h2>
+    </div>
+    <button class="btn btn-quiet btn-sm" data-close="mcp-dialog" aria-label="关闭">✕</button>
+  </div>
+  <div class="dialog-body">
+    <p class="dialog-lead">任何支持 MCP 的 AI 客户端（Antigravity、Codex、Claude Code、Cursor）均可直接接入本工作台，实时读取你在界面中勾选的 <strong>Skills</strong>、审阅修订段落、管理 Rebuttal 并操作 TexLite / LaTeX。</p>
+    <div class="mcp-endpoint-bar">
+      <span>Streamable HTTP 端点：</span>
+      <code id="mcp-endpoint-url">http://127.0.0.1:18092/mcp</code>
+      <button class="btn btn-sm btn-subtle" id="btn-copy-mcp-url">复制地址</button>
+    </div>
+    <div class="mcp-snippet-block">
+      <div class="mcp-snippet-head">
+        <span>方式 A · Streamable HTTP 客户端配置（推荐）</span>
+        <button class="btn btn-sm btn-quiet" id="btn-copy-mcp-http">复制 JSON</button>
+      </div>
+      <pre class="log-pre" id="mcp-http-snippet"></pre>
+    </div>
+    <div class="mcp-snippet-block">
+      <div class="mcp-snippet-head">
+        <span>方式 B · Stdio 代理配置（兼容仅支持 stdio 的客户端）</span>
+        <button class="btn btn-sm btn-quiet" id="btn-copy-mcp-stdio">复制 JSON</button>
+      </div>
+      <pre class="log-pre" id="mcp-stdio-snippet"></pre>
+    </div>
+    <div class="mcp-tools-section">
+      <div class="push-list-head">
+        <span>已暴露 MCP 工具列表</span>
+        <span class="muted" id="mcp-tools-count"></span>
+      </div>
+      <div class="mcp-tools-grid" id="mcp-tools-grid"></div>
+    </div>
+  </div>
+  <div class="dialog-actions">
+    <button class="btn btn-primary" data-close="mcp-dialog">关闭</button>
+  </div>
+</dialog>
+
+<!-- 6. Rebuttal <-> Revision Bridge Picker Dialog -->
+<dialog id="link-rev-dialog" class="apple-dialog">
+  <div class="dialog-head">
+    <div>
+      <div class="kicker">REBUTTAL ↔ REVISION BRIDGE</div>
+      <h2 id="link-rev-title">关联论文修订段落</h2>
+    </div>
+    <button class="btn btn-quiet btn-sm" data-close="link-rev-dialog" aria-label="关闭">✕</button>
+  </div>
+  <div class="dialog-body">
+    <p class="dialog-lead">勾选用于回应此条审稿意见的论文段落。关联后可在审稿意见卡片上实时查看修订/推送状态并一键跳转。</p>
+    <div class="push-checklist" id="link-rev-checklist"></div>
+  </div>
+  <div class="dialog-actions">
+    <button class="btn btn-subtle" data-close="link-rev-dialog">取消</button>
+    <button class="btn btn-primary" id="btn-save-rev-links">保存关联</button>
+  </div>
+</dialog>
+
+<!-- 7. Push & Compile Dialog (Revision) -->
+<dialog id="push-dialog" class="apple-dialog">
+  <div class="dialog-head">
+    <div>
+      <div class="kicker">LATEX SAFE DEPLOY</div>
+      <h2 id="push-dialog-heading">一键推送已确认修改并编译</h2>
+    </div>
+    <button class="btn btn-quiet btn-sm" data-close="push-dialog" aria-label="关闭">✕</button>
+  </div>
+  <div class="dialog-body" id="push-dialog-body">
+    <div id="push-step-config">
+      <p class="dialog-lead">目标后端：<strong id="push-target-backend">TexLite</strong>（<code id="push-tex-file">main.tex</code>）。推送前自动校验唯一锚点并创建回滚快照，杜绝误覆写。</p>
+      <div class="push-list-head">
+        <span>待推送段落清单</span>
+        <span id="push-selected-summary" class="muted"></span>
+      </div>
+      <div class="push-checklist" id="push-checklist"></div>
+      <div class="push-options">
+        <label class="opt-row" id="opt-track-row">
+          <input type="checkbox" id="opt-track-changes">
+          <span><strong>以 Track Changes 修订痕迹写入</strong>（仅 Overleaf 支持）</span>
+        </label>
+        <label class="opt-row">
+          <input type="checkbox" id="opt-do-compile" checked>
+          <span><strong>推送后自动编译并刷新 PDF 预览</strong></span>
+        </label>
+        <label class="opt-input">
+          <span>版本快照备注</span>
+          <input type="text" id="opt-version-comment" maxlength="120" placeholder="例如：Before Introduction Revision">
+        </label>
+      </div>
+    </div>
+    <div id="push-step-running" hidden>
+      <div class="running-box">
+        <div class="spinner"></div>
+        <div class="running-title" id="running-title">正在推送并触发编译…</div>
+        <div class="running-sub">1. 校验唯一锚点与创建回滚快照 → 2. 写入确认修改 → 3. 编译并缓存最新 PDF</div>
+      </div>
+    </div>
+    <div id="push-step-result" hidden></div>
+  </div>
+  <div class="dialog-actions" id="push-dialog-actions">
+    <button class="btn btn-subtle" data-close="push-dialog">取消</button>
+    <button class="btn btn-primary" id="btn-confirm-push">确认推送</button>
+  </div>
+</dialog>
+
+<!-- 8. PDF Preview Dialog -->
+<dialog id="pdf-dialog" class="apple-dialog dialog-wide">
+  <div class="dialog-head">
+    <div>
+      <div class="kicker">COMPILED PDF PREVIEW</div>
+      <h2 id="pdf-dialog-title">最新编译结果预览</h2>
+    </div>
+    <div class="dialog-head-actions">
+      <button class="btn btn-sm btn-subtle" id="btn-pdf-recompile">重新编译刷新</button>
+      <a class="btn btn-sm btn-subtle" href="/api/latex/pdf" target="_blank" rel="noopener">新窗口打开 ↗</a>
+      <a class="btn btn-sm btn-subtle" id="pdf-ext-link" target="_blank" rel="noopener" hidden>前往远端项目 ↗</a>
+      <button class="btn btn-quiet btn-sm" data-close="pdf-dialog" aria-label="关闭">✕</button>
+    </div>
+  </div>
+  <div class="pdf-body" id="pdf-body">
+    <iframe id="pdf-frame" title="Compiled PDF"></iframe>
+  </div>
+</dialog>
+
+<!-- 9. Push History Dialog -->
+<dialog id="history-dialog" class="apple-dialog">
+  <div class="dialog-head">
+    <div>
+      <div class="kicker">DEPLOYMENT LOG</div>
+      <h2>推送与编译历史</h2>
+    </div>
+    <button class="btn btn-quiet btn-sm" data-close="history-dialog" aria-label="关闭">✕</button>
+  </div>
+  <div class="dialog-body" id="history-body"></div>
+  <div class="dialog-actions">
+    <button class="btn btn-primary" data-close="history-dialog">完成</button>
+  </div>
+</dialog>
+
+<!-- 10. ZH -> EN Sync Queue Dialog -->
+<dialog id="zh-sync-dialog" class="apple-dialog">
+  <div class="dialog-head">
+    <div>
+      <div class="kicker">ZH → EN LATEX SYNC QUEUE</div>
+      <h2>中文已改、待同步英文 LaTeX 队列</h2>
+    </div>
+    <button class="btn btn-quiet btn-sm" data-close="zh-sync-dialog" aria-label="关闭">✕</button>
+  </div>
+  <div class="dialog-body" id="zh-sync-body"></div>
+  <div class="dialog-actions">
+    <button class="btn btn-subtle" id="btn-copy-sync-prompt">复制同步口令（含已选 Skills）</button>
+    <button class="btn btn-primary" data-close="zh-sync-dialog">关闭</button>
+  </div>
+</dialog>
+
+<!-- 11. Rebuttal Materials Manager Dialog -->
+<dialog id="reb-project-dialog" class="apple-dialog dialog-med">
+  <div class="dialog-head">
+    <div>
+      <div class="kicker">REVIEW MATERIALS MANAGER</div>
+      <h2>管理审稿人与审稿意见</h2>
+    </div>
+    <button class="btn btn-quiet btn-sm" data-close="reb-project-dialog" aria-label="关闭">✕</button>
+  </div>
+  <div class="dialog-body">
+    <div class="project-toolbar">
+      <button class="btn btn-sm btn-subtle" id="reb-import-materials-trigger">导入材料 JSON</button>
+      <button class="btn btn-sm btn-subtle" id="reb-export-materials">导出材料 JSON</button>
+      <input type="file" id="reb-import-materials" accept=".json,application/json" hidden>
+    </div>
+    <div class="two-col">
+      <label class="opt-input"><span>Rebuttal 项目名称</span><input id="reb-project-title" maxlength="140"></label>
+      <label class="opt-input"><span>每人英文字符上限</span><input id="reb-project-limit" type="number" min="100" max="50000" value="1500"></label>
+    </div>
+    <div class="form-foot-right" style="margin-bottom:14px">
+      <button class="btn btn-sm btn-subtle" id="reb-save-settings">仅保存项目设置</button>
+    </div>
+    <hr class="hairline-hr">
+    <div class="two-col">
+      <label class="opt-input"><span>选择审稿人</span><select id="reb-mat-reviewer"></select></label>
+      <label class="opt-input"><span>选择意见</span><select id="reb-mat-point"></select></label>
+    </div>
+    <div class="two-col" id="reb-new-reviewer-fields">
+      <label class="opt-input"><span>新审稿人编号</span><input id="reb-new-rev-id" placeholder="例如 R3"></label>
+      <label class="opt-input"><span>显示名称</span><input id="reb-new-rev-label" placeholder="例如 审稿人 3 (R3)"></label>
+    </div>
+    <div class="two-col">
+      <label class="opt-input">
+        <span>意见类别</span>
+        <select id="reb-mat-section">
+          <option value="W">W · 不足 (Weakness)</option>
+          <option value="Q">Q · 问题 (Question)</option>
+          <option value="P">P · 优点 (Strength)</option>
+          <option value="S">S · 论文概述</option>
+          <option value="A">A · 改进建议</option>
+          <option value="M">M · 细节问题</option>
+          <option value="F">F · 回复重点</option>
+          <option value="J">J · 推荐理由</option>
+          <option value="O">O · 评审概述</option>
+          <option value="C">C · 引用文献</option>
+          <option value="N">N · 阶段通知</option>
+        </select>
+      </label>
+      <label class="opt-input"><span>意见标题</span><input id="reb-mat-title" placeholder="简短概括此条意见"></label>
+    </div>
+    <label class="opt-input"><span>英文审稿意见</span><textarea id="reb-mat-en" rows="4" lang="en" placeholder="粘贴原始英文审稿意见…"></textarea></label>
+    <label class="opt-input"><span>中文审稿意见 / 译文</span><textarea id="reb-mat-zh" rows="4" placeholder="粘贴中文意见或译文…"></textarea></label>
+    <p id="reb-project-message" class="form-error-msg" role="status"></p>
+  </div>
+  <div class="dialog-actions">
+    <button class="btn btn-subtle" data-close="reb-project-dialog">关闭</button>
+    <button class="btn btn-primary" id="reb-save-material">保存这条意见</button>
+  </div>
+</dialog>
+
+<!-- 12. Rebuttal Export Dialog -->
+<dialog id="reb-export-dialog" class="apple-dialog">
+  <div class="dialog-head">
+    <div>
+      <div class="kicker">EXPORT REBUTTAL MARKDOWN</div>
+      <h2>导出审稿回复文档</h2>
+    </div>
+    <button class="btn btn-quiet btn-sm" data-close="reb-export-dialog" aria-label="关闭">✕</button>
+  </div>
+  <div class="dialog-body">
+    <label class="opt-row"><input type="radio" name="reb-export-scope" value="current" checked><span>当前审稿人 <b id="reb-export-reviewer-name"></b></span></label>
+    <label class="opt-row"><input type="radio" name="reb-export-scope" value="all"><span>全部审稿人</span></label>
+    <div class="menu-divider" style="margin:12px 0"></div>
+    <label class="opt-row"><input type="checkbox" id="reb-export-include-zh" checked><span>包含中文最终版、工作区与中文对照</span></label>
+    <label class="opt-row"><input type="checkbox" id="reb-export-include-comments" checked><span>包含对应审稿意见及关联论文段落</span></label>
+  </div>
+  <div class="dialog-actions">
+    <button class="btn btn-subtle" data-close="reb-export-dialog">取消</button>
+    <button class="btn btn-primary" id="reb-confirm-export">下载 Markdown</button>
+  </div>
+</dialog>
+
+<!-- 13. Manual Copy Fallback Dialog -->
+<dialog id="manual-copy-dialog" class="apple-dialog">
+  <div class="dialog-head">
+    <h2>手动复制内容</h2>
+    <button class="btn btn-quiet btn-sm" data-close="manual-copy-dialog" aria-label="关闭">✕</button>
+  </div>
+  <div class="dialog-body">
+    <p class="dialog-lead">浏览器限制了自动剪贴板写入。下方内容已自动全选，请按 Ctrl / ⌘ + C 复制：</p>
+    <textarea id="manual-copy-text" class="direct-zh-textarea mono-area" rows="10" readonly></textarea>
+  </div>
+  <div class="dialog-actions">
+    <button class="btn btn-primary" data-close="manual-copy-dialog">关闭</button>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<script src="/app.js?v=1"></script>
+</body>
+</html>

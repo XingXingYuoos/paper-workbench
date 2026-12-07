@@ -1,0 +1,25 @@
+\documentclass[journal]{IEEEtran}
+\usepackage{amsmath,amssymb}
+\usepackage{cite}
+
+\title{Adaptive Feature Calibration for Cross-Domain Time-Series Classification}
+\author{Demo Authors}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Cross-domain time-series classification typically treats each source dataset as an independent training domain. However, subject-level variation within a dataset is often larger than cross-dataset shifts. To address this, we propose a simple and effective feature calibration framework that significantly improves generalization across public benchmarks.
+\end{abstract}
+
+\section{Introduction}
+
+Deep neural networks have achieved strong performance in automated multi-channel time-series classification \cite{smith2023ts}. However, in real-world cross-center deployment, model accuracy often drops substantially due to sensor and acquisition differences \cite{lee2024dg}.
+
+Existing domain generalization methods primarily align representation statistics across source datasets, implicitly assuming that samples within each dataset share a uniform shift direction. This coarse-grained assumption overlooks fine-grained transferable structure inside the source pool.
+
+\section{Methodology}
+
+At inference time, we compute the Euclidean distance between the target sample and each source prototype, and select the nearest prototype for feature alignment.
+
+\end{document}

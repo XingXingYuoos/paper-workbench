@@ -1,0 +1,15 @@
+[Unit]
+Description=Paper Workbench — Unified Academic Revision & Rebuttal Studio
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/paper-workbench
+ExecStart=/usr/bin/python3 -u /opt/paper-workbench/server.py --host 127.0.0.1 --port 18092
+Restart=on-failure
+RestartSec=3
+Environment=WORKBENCH_DATA_DIR=/opt/paper-workbench/data
+
+[Install]
+WantedBy=default.target

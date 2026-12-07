@@ -1,0 +1,118 @@
+{
+  "schema": "paper-revision-manuscript-v1",
+  "brandName": "DemoPaper",
+  "brandMark": "DP",
+  "projectTitle": "DemoPaper · 论文精修与审稿回复示例",
+  "paperTitle": "Adaptive Feature Calibration for Cross-Domain Time-Series Classification",
+  "targetVenue": "IEEE Transactions (Demo)",
+  "texFile": "main.tex",
+  "texSha256": "",
+  "sections": [
+    {
+      "id": "abstract",
+      "code": "ABS",
+      "title": "Abstract",
+      "title_zh": "摘要",
+      "order": 0
+    },
+    {
+      "id": "intro",
+      "code": "I",
+      "title": "Introduction",
+      "title_zh": "引言",
+      "order": 1
+    },
+    {
+      "id": "method",
+      "code": "II",
+      "title": "Methodology",
+      "title_zh": "方法",
+      "order": 2
+    }
+  ],
+  "items": [
+    {
+      "id": "abs-main",
+      "section": "abstract",
+      "code": "Abstract",
+      "title": "全文摘要（示例修订）",
+      "orig_zh": "跨领域时间序列分类通常将每个源数据集视为独立训练域。然而，数据集内部个体差异往往大于跨数据集差异。为此，我们提出一种简单而有效的特征校准框架，在多个公开基准上显著提升了泛化性能。",
+      "rev_zh": "跨领域时间序列分类通常默认以源数据集作为最小训练域。然而，实证分析表明，同一数据集内部的个体分布异质性往往接近甚至超过跨数据集偏移。为此，我们提出一种面向单样本测试阶段、零新增参数的特征校准框架，在 4 项独立基准上平均将 Macro-F1 提升 4.8 个百分点，且无需修改目标端骨干权重。",
+      "orig_en": "Cross-domain time-series classification typically treats each source dataset as an independent training domain. However, subject-level variation within a dataset is often larger than cross-dataset shifts. To address this, we propose a simple and effective feature calibration framework that significantly improves generalization across public benchmarks.",
+      "rev_en": "Cross-domain time-series classification typically assumes each source dataset forms a homogeneous training domain. However, empirical analysis shows that intra-dataset heterogeneity frequently rivals or exceeds inter-dataset shifts. To address this issue, we propose a zero-extra-parameter feature calibration framework for single-subject test-time deployment, improving average Macro-F1 by 4.8 percentage points across four independent benchmarks without updating backbone weights.",
+      "hasProposal": true,
+      "changes": [
+        {
+          "type": "replace",
+          "text": "将泛化表述“简单而有效”收紧为具体机制边界：零新增参数、测试阶段单样本部署、不更新骨干权重。"
+        },
+        {
+          "type": "add",
+          "text": "补入量化实测结论（4 项独立基准平均 +4.8 pp Macro-F1），提升顶刊摘要信息密度。"
+        }
+      ],
+      "evidenceNote": "示例说明：此处可放审稿意见对应编号、实验表格核验数值或改稿边界提醒。",
+      "lineRange": "L12–L14",
+      "origSha": "demo-abs-main"
+    },
+    {
+      "id": "intro-p1",
+      "section": "intro",
+      "code": "Intro · P1",
+      "title": "第 1 段 · 问题背景与分布偏移痛点",
+      "orig_zh": "深度神经网络在多通道时间序列自动分类任务中已经取得了优异表现。但在真实跨中心部署中，由于传感器配置与采集协议差异，模型性能往往大幅下降。",
+      "rev_zh": "深度神经网络在多通道时间序列自动分类任务中已取得接近专家水平的单中心精度。然而，当训练锁定后的模型直接部署至未见外部中心时，传感器硬件响应、滤波协议以及受试者个体基线的复合偏移仍会导致显著的性能退化。",
+      "orig_en": "Deep neural networks have achieved strong performance in automated multi-channel time-series classification \\cite{smith2023ts}. However, in real-world cross-center deployment, model accuracy often drops substantially due to sensor and acquisition differences \\cite{lee2024dg}.",
+      "rev_en": "Deep neural networks have achieved near-expert accuracy in single-center multi-channel time-series classification \\cite{smith2023ts}. However, when a locked model is deployed directly to unseen external centers, compound shifts across sensor hardware, filtering protocols, and individual baselines still cause severe performance degradation \\cite{lee2024dg}.",
+      "hasProposal": true,
+      "changes": [
+        {
+          "type": "keep",
+          "text": "保留原有引文结构与两句递进节奏（点击右上角「净读 LaTeX」可折叠引文胶囊）。"
+        },
+        {
+          "type": "replace",
+          "text": "明确“训练锁定后的模型直接部署至未见外部中心”场景，并细化三类偏移来源。"
+        }
+      ],
+      "evidenceNote": "对应审稿人 R1-W01：细化跨中心部署偏移的具体物理与协议来源。",
+      "lineRange": "L18–L18",
+      "origSha": "demo-intro-p1"
+    },
+    {
+      "id": "intro-p2",
+      "section": "intro",
+      "code": "Intro · P2",
+      "title": "第 2 段 · 现有方法局限（保持原稿示例）",
+      "orig_zh": "现有域泛化方法主要在源数据集之间对齐表征统计量，隐含假设每个数据集内部样本共享一致的域偏移方向。这一粗粒度假设忽略了源域内部可迁移的细粒度结构。",
+      "rev_zh": "现有域泛化方法主要在源数据集之间对齐表征统计量，隐含假设每个数据集内部样本共享一致的域偏移方向。这一粗粒度假设忽略了源域内部可迁移的细粒度结构。",
+      "orig_en": "Existing domain generalization methods primarily align representation statistics across source datasets, implicitly assuming that samples within each dataset share a uniform shift direction. This coarse-grained assumption overlooks fine-grained transferable structure inside the source pool.",
+      "rev_en": "Existing domain generalization methods primarily align representation statistics across source datasets, implicitly assuming that samples within each dataset share a uniform shift direction. This coarse-grained assumption overlooks fine-grained transferable structure inside the source pool.",
+      "hasProposal": false,
+      "changes": [],
+      "evidenceNote": "此段示范「暂未提出修改」的原稿条目；您可以直接在上方中文编辑框中改写，系统会自动点亮「待译英文」队列。",
+      "lineRange": "L20–L20",
+      "origSha": "demo-intro-p2"
+    },
+    {
+      "id": "method-p1",
+      "section": "method",
+      "code": "Method · P1",
+      "title": "第 1 段 · 原型匹配与软权重融合公式说明",
+      "orig_zh": "在推理阶段，我们计算目标样本与各源端原型的欧氏距离，并选择最近原型进行特征对齐。",
+      "rev_zh": "在目标端单样本推理阶段，我们计算目标样本画像与源端锁定原型集合 $\\{\\mu_k\\}_{k=1}^{K}$ 之间的标准化距离，并通过温度缩放的 Softmax 权重 $w_k$ 构造软加权参考重心，在避免硬匹配边界抖动的同时不引入任何额外可训练参数。",
+      "orig_en": "At inference time, we compute the Euclidean distance between the target sample and each source prototype, and select the nearest prototype for feature alignment.",
+      "rev_en": "During single-subject inference, we compute standardized distances between the target profile and the locked source prototypes $\\{\\mu_k\\}_{k=1}^{K}$, forming a temperature-scaled soft reference barycenter via weights $w_k$. This eliminates hard-assignment boundary jitter without introducing any additional trainable parameters.",
+      "hasProposal": true,
+      "changes": [
+        {
+          "type": "replace",
+          "text": "将“最近邻硬选择”更新为“温度加权软重心融合”，并补充数学符号与零新增参数说明。"
+        }
+      ],
+      "evidenceNote": "对应审稿人 R2-W01：澄清推理期如何消除硬匹配边界抖动且不增加额外训练参数。",
+      "lineRange": "L24–L24",
+      "origSha": "demo-method-p1"
+    }
+  ]
+}

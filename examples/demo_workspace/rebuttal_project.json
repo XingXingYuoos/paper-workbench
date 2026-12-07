@@ -1,0 +1,88 @@
+{
+  "schema": "rebuttal-template-project-v1",
+  "projectId": "demo-paper-rebuttal-v1",
+  "title": "DemoPaper · 审稿回复工作台示例",
+  "characterLimit": 1500,
+  "reviewers": [
+    {
+      "id": "R1",
+      "label": "审稿人 1 (R1)",
+      "score": 6,
+      "confidence": 4
+    },
+    {
+      "id": "R2",
+      "label": "审稿人 2 (R2)",
+      "score": 5,
+      "confidence": 4
+    }
+  ],
+  "points": [
+    {
+      "id": "R1-P01",
+      "reviewer": "R1",
+      "section": "P",
+      "title": "跨中心单样本测试期校准问题切入清晰",
+      "original_en": "The paper targets a realistic clinical deployment scenario where a locked model must generalize to an unseen center at test time without gradient updates.",
+      "original_zh": "论文针对真实跨中心部署场景——模型权重锁定后在未见中心进行无梯度测试期校准——问题设定切中要害。",
+      "reply_en": "",
+      "reply_zh": "",
+      "linkedRevisions": [
+        "abs-main"
+      ]
+    },
+    {
+      "id": "R1-W01",
+      "reviewer": "R1",
+      "section": "W",
+      "title": "引言中对跨中心分布偏移来源的界定过于笼统",
+      "original_en": "In Section I, the shift across clinical centers is only described vaguely as sensor and acquisition differences. Please clarify the concrete physical and protocol factors driving performance degradation and avoid overstated wording in the abstract.",
+      "original_zh": "引言中仅笼统地将跨中心偏移归因于传感器与采集差异。请明确导致性能退化的具体硬件响应、协议与受试者个体因素，并在摘要中收紧过于宽泛的表述。",
+      "reply_en": "",
+      "reply_zh": "",
+      "linkedRevisions": [
+        "abs-main",
+        "intro-p1"
+      ]
+    },
+    {
+      "id": "R1-Q01",
+      "reviewer": "R1",
+      "section": "Q",
+      "title": "测试阶段是否会修改骨干网络参数或依赖目标端批量统计",
+      "original_en": "Does the proposed calibration update any backbone weights or require a batch of target subjects to estimate normalization statistics?",
+      "original_zh": "所提出的校准流程是否会更新任何骨干网络权重，或需要一批目标受试者样本才能估计归一化统计量？",
+      "reply_en": "",
+      "reply_zh": "",
+      "linkedRevisions": [
+        "abs-main"
+      ]
+    },
+    {
+      "id": "R2-W01",
+      "reviewer": "R2",
+      "section": "W",
+      "title": "最近邻硬匹配原型可能引起边界抖动",
+      "original_en": "Selecting only the single nearest source prototype via Euclidean distance can be brittle near cluster boundaries. Have the authors considered soft weighting and standardized distances without introducing new trainable parameters?",
+      "original_zh": "仅基于欧氏距离选择单一最近源端原型在簇边界附近容易产生抖动。作者是否考虑在标准化距离上使用软权重融合，同时避免引入新的可训练参数？",
+      "reply_en": "",
+      "reply_zh": "",
+      "linkedRevisions": [
+        "method-p1"
+      ]
+    },
+    {
+      "id": "R2-Q01",
+      "reviewer": "R2",
+      "section": "Q",
+      "title": "温度系数敏感性与计算开销说明",
+      "original_en": "Please clarify the computational overhead of prototype matching during single-subject inference and summarize sensitivity to the softmax temperature.",
+      "original_zh": "请说明单样本推理阶段原型匹配的计算开销，并简要说明 Softmax 温度系数的敏感性范围。",
+      "reply_en": "",
+      "reply_zh": "",
+      "linkedRevisions": [
+        "method-p1"
+      ]
+    }
+  ]
+}

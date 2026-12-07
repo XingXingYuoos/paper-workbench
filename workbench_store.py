@@ -1,0 +1,1160 @@
+"""Unified Thread-Safe Persistent Store for Paper Workbench.
+
+Coordinates:
+  - Revision Studio (manuscript, bilingual states, ZH->EN sync queue, LaTeX push/compile history)
+  - Rebuttal Studio (reviewers, comments, Final/Scratchpad drafts, consolidated responses, Codex jobs)
+  - Rebuttal <-> Revision Bridge (bidirectional links with live sync/push status badges)
+  - Built-in Skills Registry (active skills persistence & prompt composition)
+  - Pluggable LaTeX Backends (TexLite first-class, Overleaf MCP, Local TeX)
+  - Usage Issues Log (JSON + human-readable usage_issues.md for clean upstream PR feedback)
+
+Zero third-party dependencies (Python 3.10+ stdlib only).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from backends import BackendManager, LatexBackendError
+from rebuttal_engine import (
+    AIError,
+    PROJECT_SCHEMA,
+    STATE_SCHEMA,
+    build_offline_rebuttal_html,
+    check_char_limit,
+    codex_available,
+    default_rebuttal_state,
+    generate_reply,
+    normalize_project,
+    validate_rebuttal_state,
+)
+from skills_registry import SkillsRegistry
+
+VALID_REV_STATUSES = {"unchanged", "pending", "approved", "needs_work", "pushed"}
+JOB_ID_RE = re.compile(r"^[a-f0-9]{32}$")
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def local_stamp() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def atomic_write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+class WorkbenchStore:
+    def __init__(
+        self,
+        *,
+        data_dir: Path,
+        repo_root: Path | None = None,
+        env_file: Path | None = None,
+        preferred_backend: str | None = None,
+        include_user_home_skills: bool = True,
+        extra_skill_dirs: list[Path] | None = None,
+    ) -> None:
+        self._lock = threading.RLock()
+        self.repo_root = (repo_root or Path(__file__).resolve().parent).resolve()
+        self.demo_dir = self.repo_root / "examples" / "demo_workspace"
+        self.data_dir = data_dir.resolve()
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+
+        # Workspace file paths (all inside data_dir so git stays 100% clean)
+        self.config_path = self.data_dir / "workbench_config.json"
+        self.manuscript_path = self.data_dir / "manuscript.json"
+        self.rev_state_path = self.data_dir / "revision_state.json"
+        self.rev_prev_path = self.data_dir / "revision_state.previous.json"
+        self.history_path = self.data_dir / "push_history.json"
+        self.live_tex_path = self.data_dir / "live_main.tex"
+        self.latest_pdf_path = self.data_dir / "latest_output.pdf"
+
+        self.reb_project_path = self.data_dir / "rebuttal_project.json"
+        self.reb_state_path = self.data_dir / "rebuttal_state.json"
+        self.reb_prev_path = self.data_dir / "rebuttal_state.previous.json"
+        self.jobs_dir = self.data_dir / "jobs"
+        self.jobs_dir.mkdir(parents=True, exist_ok=True)
+
+        self.issues_json_path = self.data_dir / "usage_issues.json"
+        self.issues_md_path = self.data_dir / "usage_issues.md"
+
+        self._seed_demo_if_needed()
+        self.config = self._load_config()
+
+        self.backends = BackendManager(
+            data_dir=self.data_dir,
+            env_file=env_file,
+            preferred_backend=preferred_backend,
+            saved_config=self.config,
+        )
+        self.skills = SkillsRegistry(
+            repo_root=self.repo_root,
+            data_dir=self.data_dir,
+            extra_dirs=extra_skill_dirs,
+            initial_active=self.config.get("activeSkills") if "activeSkills" in self.config else None,
+            on_active_change=self._persist_active_skills,
+            include_user_home=include_user_home_skills,
+        )
+        if "activeSkills" not in self.config:
+            self.config["activeSkills"] = self.skills.get_active_names()
+            self._save_config_locked()
+
+        self.manuscript = self._load_manuscript()
+        self.rev_state = self._load_or_init_rev_state()
+        self.push_history = self._load_push_history()
+
+        self.reb_source = self._load_rebuttal_project()
+        self.reb_state = self._load_or_init_reb_state()
+        self.issues = self._load_issues()
+
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._codex_gate = threading.Semaphore(1)
+        self._recover_jobs()
+
+    # ------------------------------------------------------------------
+    # Initialization & Config
+    # ------------------------------------------------------------------
+    def _seed_demo_if_needed(self) -> None:
+        if not self.manuscript_path.is_file() and (self.demo_dir / "manuscript.json").is_file():
+            shutil.copy2(self.demo_dir / "manuscript.json", self.manuscript_path)
+        if not self.reb_project_path.is_file() and (self.demo_dir / "rebuttal_project.json").is_file():
+            shutil.copy2(self.demo_dir / "rebuttal_project.json", self.reb_project_path)
+        if not (self.data_dir / "main.tex").is_file() and (self.demo_dir / "main.tex").is_file():
+            shutil.copy2(self.demo_dir / "main.tex", self.data_dir / "main.tex")
+
+    def _load_config(self) -> dict[str, Any]:
+        if self.config_path.is_file():
+            try:
+                cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+                if isinstance(cfg, dict):
+                    return cfg
+            except Exception:
+                pass
+        return {
+            "schema": "paper-workbench-config-v1",
+            "activeBackend": "auto",
+            "texliteProject": "",
+            "localTexDir": "",
+            "localTexFile": "main.tex",
+            "updatedAt": utc_now(),
+        }
+
+    def _save_config_locked(self) -> None:
+        self.config["updatedAt"] = utc_now()
+        atomic_write_json(self.config_path, self.config)
+
+    def _persist_active_skills(self, names: list[str]) -> None:
+        with self._lock:
+            self.config["activeSkills"] = list(names)
+            self._save_config_locked()
+
+    # ------------------------------------------------------------------
+    # Bootstrap (Unified Dual-Mode Payload)
+    # ------------------------------------------------------------------
+    def get_bootstrap(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "schema": "paper-workbench-v1",
+                "manuscript": self.manuscript,
+                "revisionState": self.rev_state,
+                "pushHistory": self.push_history[:30],
+                "rebuttal": {
+                    "data": self.reb_source,
+                    "state": self.reb_state,
+                    "capabilities": {
+                        "codex": codex_available(),
+                        "limit": self.reb_source["project"]["characterLimit"],
+                        "message": "" if codex_available() else "未检测到本机 Codex CLI，可手动编辑或通过 MCP 交由任意 AI 助手整理。",
+                    },
+                },
+                "latex": self.backends.get_summary(self.latest_pdf_path),
+                "skills": {
+                    "items": self.skills.list_skills(include_body=False),
+                    "active": self.skills.get_active_names(),
+                },
+                "issues": self.issues[:100],
+                "bridge": self.get_bridge_map(),
+            }
+
+    def get_bridge_map(self) -> dict[str, Any]:
+        """Compute bidirectional Rebuttal <-> Revision links with live revision status."""
+        with self._lock:
+            by_rev: dict[str, list[dict[str, str]]] = {}
+            rev_status: dict[str, dict[str, Any]] = {}
+            items_by_id = {it["id"]: it for it in self.manuscript.get("items", [])}
+            cur_states = self.rev_state.get("items", {})
+            for iid, it in items_by_id.items():
+                st = cur_states.get(iid, {})
+                rev_status[iid] = {
+                    "id": iid,
+                    "code": it.get("code", iid),
+                    "title": it.get("title", ""),
+                    "status": st.get("status", "unchanged"),
+                    "zhNeedsEnSync": bool(st.get("zhNeedsEnSync")),
+                    "pushedAt": st.get("pushedAt", ""),
+                }
+            for pt in self.reb_source.get("points", []):
+                for rid in pt.get("linkedRevisions", []):
+                    by_rev.setdefault(rid, []).append({
+                        "pointId": pt["id"],
+                        "reviewer": pt["reviewer"],
+                        "section": pt["section"],
+                        "title": pt["title"],
+                    })
+            return {"revisionStatus": rev_status, "byRevision": by_rev}
+
+    # ------------------------------------------------------------------
+    # Revision Studio Persistence & Operations
+    # ------------------------------------------------------------------
+    def _load_manuscript(self) -> dict[str, Any]:
+        if not self.manuscript_path.is_file():
+            return {
+                "schema": "paper-revision-manuscript-v1",
+                "brandName": "PaperWorkbench",
+                "brandMark": "PW",
+                "projectTitle": "Paper Workbench",
+                "paperTitle": "Untitled Manuscript",
+                "targetVenue": "LaTeX Manuscript",
+                "texFile": "main.tex",
+                "sections": [],
+                "items": [],
+            }
+        return json.loads(self.manuscript_path.read_text(encoding="utf-8"))
+
+    def reload_manuscript(self) -> dict[str, Any]:
+        with self._lock:
+            self.manuscript = self._load_manuscript()
+            self._reconcile_rev_state_locked()
+            return self.manuscript
+
+    def _default_rev_item_state(self, item: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "status": "pending" if item.get("hasProposal") else "unchanged",
+            "orig_zh": "",
+            "rev_zh": item.get("rev_zh", ""),
+            "rev_en": item.get("rev_en", ""),
+            "zhNeedsEnSync": False,
+            "zhEditedAt": "",
+            "enSyncedAt": "",
+            "ownerNote": "",
+            "pushedEn": "",
+            "pushedAt": "",
+            "updatedAt": "",
+        }
+
+    def _load_or_init_rev_state(self) -> dict[str, Any]:
+        # Also support legacy state.json if user migrated an existing revision data_dir
+        legacy = self.data_dir / "state.json"
+        src = self.rev_state_path if self.rev_state_path.is_file() else (legacy if legacy.is_file() else None)
+        if src:
+            try:
+                st = json.loads(src.read_text(encoding="utf-8"))
+                if isinstance(st, dict) and isinstance(st.get("items"), dict):
+                    self.rev_state = st
+                    self._reconcile_rev_state_locked()
+                    return self.rev_state
+            except Exception:
+                pass
+        st = {
+            "schema": "paper-revision-state-v1",
+            "updatedAt": utc_now(),
+            "lastSyncedAt": "",
+            "lastCompile": None,
+            "items": {
+                it["id"]: self._default_rev_item_state(it)
+                for it in self.manuscript.get("items", [])
+            },
+        }
+        atomic_write_json(self.rev_state_path, st)
+        return st
+
+    def _reconcile_rev_state_locked(self) -> None:
+        items_map = self.rev_state.setdefault("items", {})
+        changed = False
+        for it in self.manuscript.get("items", []):
+            iid = it["id"]
+            if iid not in items_map:
+                items_map[iid] = self._default_rev_item_state(it)
+                changed = True
+            else:
+                rec = items_map[iid]
+                if rec.get("status") not in VALID_REV_STATUSES:
+                    rec["status"] = "pending" if it.get("hasProposal") else "unchanged"
+                    changed = True
+                for k, dv in self._default_rev_item_state(it).items():
+                    if k not in rec:
+                        rec[k] = dv
+                        changed = True
+        if changed:
+            atomic_write_json(self.rev_state_path, self.rev_state)
+
+    def _save_rev_state_locked(self) -> None:
+        if self.rev_state_path.is_file():
+            try:
+                self.rev_prev_path.write_bytes(self.rev_state_path.read_bytes())
+            except Exception:
+                pass
+        self.rev_state["updatedAt"] = utc_now()
+        atomic_write_json(self.rev_state_path, self.rev_state)
+
+    def _load_push_history(self) -> list[dict[str, Any]]:
+        if self.history_path.is_file():
+            try:
+                data = json.loads(self.history_path.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    return data
+            except Exception:
+                pass
+        return []
+
+    def revision_list_items(
+        self,
+        *,
+        section: str | None = None,
+        status: str | None = None,
+        zh_needs_sync: bool | None = None,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            out: list[dict[str, Any]] = []
+            bridge = self.get_bridge_map()["byRevision"]
+            for it in self.manuscript.get("items", []):
+                st = self.rev_state.get("items", {}).get(it["id"], {})
+                if section and section != "all" and it.get("section") != section:
+                    continue
+                cur_status = st.get("status", "unchanged")
+                if status and status != "all" and cur_status != status:
+                    continue
+                needs = bool(st.get("zhNeedsEnSync"))
+                if zh_needs_sync is not None and needs != zh_needs_sync:
+                    continue
+                out.append({
+                    "id": it["id"],
+                    "section": it.get("section", ""),
+                    "code": it.get("code", ""),
+                    "title": it.get("title", ""),
+                    "lineRange": it.get("lineRange", ""),
+                    "status": cur_status,
+                    "hasProposal": bool(it.get("hasProposal")),
+                    "zhNeedsEnSync": needs,
+                    "ownerNote": st.get("ownerNote", ""),
+                    "pushedAt": st.get("pushedAt", ""),
+                    "linkedRebuttals": bridge.get(it["id"], []),
+                })
+            return out
+
+    def revision_get_item(self, item_id: str) -> dict[str, Any]:
+        with self._lock:
+            it = next((x for x in self.manuscript.get("items", []) if x["id"] == item_id), None)
+            if not it:
+                raise ValueError(f"未找到段落 ID: {item_id}")
+            st = self.rev_state.get("items", {}).get(item_id, self._default_rev_item_state(it))
+            bridge = self.get_bridge_map()["byRevision"].get(item_id, [])
+            return {
+                **it,
+                "state": st,
+                "effectiveOrigZh": st.get("orig_zh") or it.get("orig_zh", ""),
+                "effectiveRevZh": st.get("rev_zh") if st.get("rev_zh") is not None else it.get("rev_zh", ""),
+                "effectiveRevEn": st.get("rev_en") if st.get("rev_en") is not None else it.get("rev_en", ""),
+                "linkedRebuttals": bridge,
+            }
+
+    def update_revision_state(self, incoming: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            inc_items = incoming.get("items")
+            if not isinstance(inc_items, dict):
+                raise ValueError("Missing 'items' object in revision state payload.")
+            items_by_id = {it["id"]: it for it in self.manuscript.get("items", [])}
+            cur_items = self.rev_state.setdefault("items", {})
+            now = utc_now()
+            for iid, patch in inc_items.items():
+                if iid not in items_by_id or not isinstance(patch, dict):
+                    continue
+                it = items_by_id[iid]
+                rec = cur_items.setdefault(iid, self._default_rev_item_state(it))
+                if "status" in patch and patch["status"] in VALID_REV_STATUSES:
+                    rec["status"] = patch["status"]
+                for field in ("orig_zh", "rev_zh", "rev_en", "ownerNote", "zhEditedAt", "enSyncedAt"):
+                    if field in patch and isinstance(patch[field], str):
+                        if len(patch[field]) > 250_000:
+                            raise ValueError(f"Field {field} exceeds max length.")
+                        rec[field] = patch[field]
+                if "zhNeedsEnSync" in patch and isinstance(patch["zhNeedsEnSync"], bool):
+                    rec["zhNeedsEnSync"] = patch["zhNeedsEnSync"]
+                elif "rev_zh" in patch and "rev_en" not in patch:
+                    orig_zh = (rec.get("orig_zh") or it.get("orig_zh", "")).strip()
+                    if patch["rev_zh"].strip() != orig_zh and patch["rev_zh"].strip() != (it.get("rev_zh") or "").strip():
+                        rec["zhNeedsEnSync"] = True
+                        rec["zhEditedAt"] = now
+                rec["updatedAt"] = now
+            self._save_rev_state_locked()
+            return {"ok": True, "updatedAt": self.rev_state["updatedAt"]}
+
+    def revision_propose_edit(
+        self,
+        item_id: str,
+        *,
+        rev_en: str | None = None,
+        rev_zh: str | None = None,
+        changes: list[dict[str, str]] | None = None,
+        evidence_note: str | None = None,
+        mark_en_synced: bool = True,
+        status: str | None = "pending",
+    ) -> dict[str, Any]:
+        with self._lock:
+            it = next((x for x in self.manuscript.get("items", []) if x["id"] == item_id), None)
+            if not it:
+                raise ValueError(f"未找到段落 ID: {item_id}")
+            rec = self.rev_state.setdefault("items", {}).setdefault(item_id, self._default_rev_item_state(it))
+            now = utc_now()
+            if rev_en is not None:
+                rec["rev_en"] = rev_en
+                if mark_en_synced:
+                    rec["zhNeedsEnSync"] = False
+                    rec["enSyncedAt"] = now
+            if rev_zh is not None:
+                rec["rev_zh"] = rev_zh
+                if rev_en is None:
+                    rec["zhNeedsEnSync"] = True
+                    rec["zhEditedAt"] = now
+            if status in VALID_REV_STATUSES:
+                rec["status"] = status
+            if changes is not None or evidence_note is not None:
+                it["hasProposal"] = True
+                if changes is not None:
+                    it["changes"] = changes
+                if evidence_note is not None:
+                    it["evidenceNote"] = evidence_note
+                atomic_write_json(self.manuscript_path, self.manuscript)
+            rec["updatedAt"] = now
+            self._save_rev_state_locked()
+            return self.revision_get_item(item_id)
+
+    def revision_set_status(self, item_id: str, status: str) -> dict[str, Any]:
+        if status not in VALID_REV_STATUSES:
+            raise ValueError(f"无效状态: {status}（允许: {', '.join(sorted(VALID_REV_STATUSES))}）")
+        return self.update_revision_state({"items": {item_id: {"status": status}}})
+
+    def revision_add_note(self, item_id: str, note: str, *, append: bool = False) -> dict[str, Any]:
+        with self._lock:
+            cur = self.revision_get_item(item_id)["state"].get("ownerNote", "")
+            new_note = f"{cur}\n{note}".strip() if (append and cur.strip()) else note
+            return self.update_revision_state({"items": {item_id: {"ownerNote": new_note}}})
+
+    def revision_list_zh_sync_queue(self) -> list[dict[str, Any]]:
+        with self._lock:
+            out: list[dict[str, Any]] = []
+            for it in self.manuscript.get("items", []):
+                st = self.rev_state.get("items", {}).get(it["id"], {})
+                if st.get("zhNeedsEnSync"):
+                    out.append({
+                        "id": it["id"],
+                        "code": it.get("code", ""),
+                        "title": it.get("title", ""),
+                        "orig_zh": st.get("orig_zh") or it.get("orig_zh", ""),
+                        "rev_zh": st.get("rev_zh", ""),
+                        "orig_en": it.get("orig_en", ""),
+                        "rev_en": st.get("rev_en", ""),
+                        "ownerNote": st.get("ownerNote", ""),
+                        "zhEditedAt": st.get("zhEditedAt", ""),
+                    })
+            return out
+
+    def import_revision_backup(self, backup: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(backup, dict):
+            raise ValueError("无效的备份文件格式。")
+        st = backup.get("revisionState") or backup.get("state")
+        if not isinstance(st, dict):
+            raise ValueError("备份缺少 revisionState/state 对象。")
+        return self.update_revision_state(st)
+
+    # ------------------------------------------------------------------
+    # LaTeX Backend Sync / Push / Compile / Comments
+    # ------------------------------------------------------------------
+    def _compute_anchor_status_locked(self, live_tex_norm: str) -> dict[str, str]:
+        out: dict[str, str] = {}
+        cur_items = self.rev_state.get("items", {})
+        for it in self.manuscript.get("items", []):
+            iid = it["id"]
+            rec = cur_items.get(iid, {})
+            orig = it["orig_en"].replace("\r\n", "\n")
+            rev = (rec.get("rev_en") or it["rev_en"]).replace("\r\n", "\n")
+            pushed = (rec.get("pushedEn") or "").replace("\r\n", "\n")
+            if rev != orig and live_tex_norm.count(rev) == 1:
+                out[iid] = "already_applied"
+            elif pushed and live_tex_norm.count(pushed) == 1:
+                out[iid] = "ready_repush"
+            elif orig and live_tex_norm.count(orig) == 1:
+                out[iid] = "ready"
+            else:
+                out[iid] = "drifted"
+        return out
+
+    def switch_backend(self, backend_name: str, project_ref: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            res = self.backends.switch(backend_name, project_ref=project_ref)
+            self.config["activeBackend"] = self.backends.active_name
+            if backend_name == "texlite" and res.get("selectedProject"):
+                self.config["texliteProject"] = res["selectedProject"]["id"]
+            elif backend_name == "local":
+                local_b = self.backends.get("local")
+                self.config["localTexDir"] = str(getattr(local_b, "tex_dir", ""))
+                self.config["localTexFile"] = str(getattr(local_b, "main_file", "main.tex"))
+            self._save_config_locked()
+            res["status"] = self.backends.get_summary(self.latest_pdf_path)
+            return res
+
+    def sync_from_latex(self, *, tex_file: str | None = None, project_ref: str | None = None) -> dict[str, Any]:
+        backend = self.backends.active
+        target_file = tex_file or self.manuscript.get("texFile", "main.tex")
+        live_tex = backend.read_file(target_file, project_ref=project_ref)
+        live_norm = live_tex.replace("\r\n", "\n")
+        with self._lock:
+            self.live_tex_path.write_text(live_tex, encoding="utf-8")
+            anchor_status = self._compute_anchor_status_locked(live_norm)
+            self.rev_state["lastSyncedAt"] = utc_now()
+            self.rev_state["anchorStatus"] = anchor_status
+            self._save_rev_state_locked()
+            return {
+                "ok": True,
+                "backend": backend.backend_type,
+                "texFile": target_file,
+                "lastSyncedAt": self.rev_state["lastSyncedAt"],
+                "charCount": len(live_tex),
+                "lineCount": live_norm.count("\n") + 1,
+                "anchorStatus": anchor_status,
+                "latex": self.backends.get_summary(self.latest_pdf_path),
+            }
+
+    def compile_latex(
+        self,
+        *,
+        engine: str | None = None,
+        main_file: str | None = None,
+        project_ref: str | None = None,
+    ) -> dict[str, Any]:
+        backend = self.backends.active
+        res = backend.compile_project(
+            engine=engine,
+            main_file=main_file or self.manuscript.get("texFile", "main.tex"),
+            pdf_dest=self.latest_pdf_path,
+            project_ref=project_ref,
+        )
+        with self._lock:
+            self.rev_state["lastCompile"] = res
+            self._save_rev_state_locked()
+        return res
+
+    def push_to_latex(
+        self,
+        item_ids: list[str],
+        *,
+        track_changes: bool = False,
+        version_comment: str = "",
+        do_compile: bool = True,
+        engine: str | None = None,
+        project_ref: str | None = None,
+    ) -> dict[str, Any]:
+        if not item_ids:
+            raise ValueError("请先勾选至少一条已确认的段落再推送。")
+
+        with self._lock:
+            items_by_id = {it["id"]: it for it in self.manuscript.get("items", [])}
+            cur_items = self.rev_state.get("items", {})
+            patches: list[dict[str, Any]] = []
+            plan: list[dict[str, Any]] = []
+            for iid in item_ids:
+                it = items_by_id.get(iid)
+                if not it:
+                    raise ValueError(f"未找到段落编号: {iid}")
+                rec = cur_items.get(iid, {})
+                target_en = (rec.get("rev_en") or it["rev_en"]).replace("\r\n", "\n")
+                orig_en = it["orig_en"].replace("\r\n", "\n")
+                pushed_en = (rec.get("pushedEn") or "").replace("\r\n", "\n")
+                entry = {
+                    "id": iid,
+                    "code": it["code"],
+                    "title": it["title"],
+                    "label": f"{it['code']}（{it['title']}）",
+                    "orig": orig_en,
+                    "pushed": pushed_en,
+                    "target": target_en,
+                }
+                plan.append(entry)
+                patches.append(entry)
+
+        tex_file = self.manuscript.get("texFile", "main.tex")
+        snap_note = version_comment.strip() or f"Before Paper Workbench Push ({local_stamp()})"
+        backend = self.backends.active
+        patch_res = backend.patch_file(
+            tex_file,
+            patches,
+            track_changes=track_changes,
+            version_comment=snap_note,
+            project_ref=project_ref,
+        )
+
+        compile_res: dict[str, Any] = {
+            "ok": True,
+            "status": "skipped",
+            "pages": None,
+            "errorCount": 0,
+            "warningCount": 0,
+            "errors": [],
+            "warnings": [],
+            "logTail": "",
+            "hasCachedPdf": self.latest_pdf_path.is_file(),
+            "elapsedSec": 0.0,
+        }
+        if do_compile:
+            try:
+                compile_res = self.compile_latex(engine=engine, main_file=tex_file, project_ref=project_ref)
+            except LatexBackendError as exc:
+                compile_res["ok"] = False
+                compile_res["status"] = "compile_skipped"
+                compile_res["warnings"] = [str(exc)]
+
+        now = utc_now()
+        applied_codes = [
+            next((e["code"] for e in plan if e["id"] == op.get("id")), op["label"])
+            for op in patch_res["applied"]
+        ]
+        snap = patch_res.get("snapshot") or {}
+
+        with self._lock:
+            self.live_tex_path.write_text(patch_res["content"], encoding="utf-8")
+            for entry in plan:
+                rec = self.rev_state["items"].setdefault(entry["id"], {})
+                rec["status"] = "pushed"
+                rec["pushedEn"] = entry["target"]
+                rec["pushedAt"] = now
+                rec["updatedAt"] = now
+            self.rev_state["lastSyncedAt"] = now
+            self.rev_state["anchorStatus"] = self._compute_anchor_status_locked(patch_res["contentNorm"])
+            self._save_rev_state_locked()
+
+            hist_item = {
+                "pushedAt": now,
+                "localTime": local_stamp(),
+                "backend": backend.backend_type,
+                "appliedCodes": applied_codes,
+                "skippedCodes": patch_res.get("skipped", []),
+                "trackChanges": bool(track_changes),
+                "versionComment": snap_note,
+                "snapshotOk": bool(snap.get("ok", True)),
+                "compileStatus": compile_res.get("status"),
+                "pages": compile_res.get("pages"),
+                "errorCount": compile_res.get("errorCount", 0),
+                "warningCount": compile_res.get("warningCount", 0),
+                "buildId": compile_res.get("buildId", ""),
+            }
+            self.push_history.insert(0, hist_item)
+            self.push_history = self.push_history[:40]
+            atomic_write_json(self.history_path, self.push_history)
+
+        return {
+            "ok": True,
+            "backend": backend.backend_type,
+            "appliedCount": len(patch_res["applied"]),
+            "appliedCodes": applied_codes,
+            "skippedCodes": patch_res.get("skipped", []),
+            "trackChanges": bool(track_changes),
+            "snapshotOk": bool(snap.get("ok", True)),
+            "snapshotMessage": str(snap.get("message", ""))[:200],
+            "compile": compile_res,
+            "projectUrl": backend.get_status().get("projectUrl", ""),
+            "revisionState": self.rev_state,
+            "pushHistory": self.push_history[:30],
+            "latex": self.backends.get_summary(self.latest_pdf_path),
+            "bridge": self.get_bridge_map(),
+        }
+
+    # ------------------------------------------------------------------
+    # Rebuttal Studio Persistence & Operations
+    # ------------------------------------------------------------------
+    def _load_rebuttal_project(self) -> dict[str, Any]:
+        if self.reb_project_path.is_file():
+            raw = json.loads(self.reb_project_path.read_text(encoding="utf-8"))
+            return normalize_project(raw)
+        blank = {
+            "schema": PROJECT_SCHEMA,
+            "projectId": "blank-rebuttal-v1",
+            "title": "Paper Workbench · Rebuttal",
+            "characterLimit": 1500,
+            "reviewers": [],
+            "points": [],
+        }
+        return normalize_project(blank)
+
+    def _load_or_init_reb_state(self) -> dict[str, Any]:
+        if self.reb_state_path.is_file():
+            try:
+                raw = json.loads(self.reb_state_path.read_text(encoding="utf-8"))
+                return validate_rebuttal_state(raw, self.reb_source)
+            except Exception:
+                pass
+        st = default_rebuttal_state(self.reb_source)
+        atomic_write_json(self.reb_state_path, st)
+        return st
+
+    def _save_reb_state_locked(self) -> None:
+        if self.reb_state_path.is_file():
+            try:
+                self.reb_prev_path.write_bytes(self.reb_state_path.read_bytes())
+            except Exception:
+                pass
+        self.reb_state["updatedAt"] = utc_now()
+        atomic_write_json(self.reb_state_path, self.reb_state)
+
+    def save_rebuttal_state(self, incoming: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            validated = validate_rebuttal_state(incoming, self.reb_source, previous=self.reb_state)
+            self.reb_state = validated
+            self._save_reb_state_locked()
+            return {"ok": True, "updatedAt": self.reb_state["updatedAt"]}
+
+    def save_rebuttal_project(self, project_raw: dict[str, Any], incoming_state: dict[str, Any] | None = None) -> dict[str, Any]:
+        normalized = normalize_project(project_raw)
+        with self._lock:
+            if any(j.get("status") == "running" for j in self._jobs.values()):
+                raise ValueError("请等待当前 Codex 整理任务完成后再修改审稿材料。")
+            st = incoming_state if isinstance(incoming_state, dict) else dict(self.reb_state)
+            st["schema"] = STATE_SCHEMA
+            st["sourceSha256"] = normalized["source_sha256"]
+            st["updatedAt"] = utc_now()
+            validated = validate_rebuttal_state(st, normalized, previous=self.reb_state)
+            self.reb_source = normalized
+            self.reb_state = validated
+            atomic_write_json(self.reb_project_path, normalized["project"])
+            self._save_reb_state_locked()
+            return {
+                "ok": True,
+                "data": self.reb_source,
+                "state": self.reb_state,
+                "bridge": self.get_bridge_map(),
+            }
+
+    def rebuttal_list_reviewers(self) -> list[dict[str, Any]]:
+        with self._lock:
+            limit = self.reb_source["project"]["characterLimit"]
+            out = []
+            for r in self.reb_source["reviewers"]:
+                rid = r["id"]
+                pts = [p for p in self.reb_source["points"] if p["reviewer"] == rid]
+                draft = self.reb_state.get("reviewerDrafts", {}).get(rid, {})
+                summ = self.reb_state.get("summaries", {}).get(rid, {})
+                en_text = summ.get("en", "")
+                out.append({
+                    **r,
+                    "commentCount": len(pts),
+                    "weaknessCount": sum(1 for p in pts if p["section"] == "W"),
+                    "status": draft.get("status", "todo"),
+                    "finalZhChars": len(draft.get("zh", "")),
+                    "workspaceChars": len(draft.get("workspace", "")),
+                    "consolidatedEnChars": len(en_text),
+                    "characterLimit": limit,
+                    "overLimit": len(en_text) > limit,
+                })
+            return out
+
+    def rebuttal_get_reviewer(self, reviewer_id: str) -> dict[str, Any]:
+        with self._lock:
+            rev = next((r for r in self.reb_source["reviewers"] if r["id"] == reviewer_id), None)
+            if not rev:
+                raise ValueError(f"未找到审稿人: {reviewer_id}")
+            pts = [p for p in self.reb_source["points"] if p["reviewer"] == reviewer_id]
+            draft = self.reb_state.get("reviewerDrafts", {}).get(
+                reviewer_id, {"zh": "", "workspace": "", "status": "todo", "updatedAt": ""}
+            )
+            summ = self.reb_state.get("summaries", {}).get(
+                reviewer_id, {"en": "", "zh": "", "updatedAt": "", "generatedAt": "", "history": []}
+            )
+            limit = self.reb_source["project"]["characterLimit"]
+            return {
+                "reviewer": rev,
+                "characterLimit": limit,
+                "points": pts,
+                "draft": draft,
+                "summary": summ,
+                "charCheck": check_char_limit(summ.get("en", ""), limit),
+                "bridge": self.get_bridge_map()["revisionStatus"],
+            }
+
+    def rebuttal_upsert_comment(
+        self,
+        *,
+        reviewer_id: str,
+        reviewer_label: str | None = None,
+        score: float | None = None,
+        confidence: float | None = None,
+        point_id: str | None = None,
+        section: str = "W",
+        title: str = "",
+        original_en: str = "",
+        original_zh: str = "",
+        linked_revisions: list[str] | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            proj = json.loads(json.dumps(self.reb_source["project"]))
+            rev = next((r for r in proj["reviewers"] if r["id"] == reviewer_id), None)
+            if not rev:
+                proj["reviewers"].append({
+                    "id": reviewer_id,
+                    "label": reviewer_label or reviewer_id,
+                    "score": score,
+                    "confidence": confidence,
+                })
+            else:
+                if reviewer_label is not None:
+                    rev["label"] = reviewer_label
+                if score is not None:
+                    rev["score"] = score
+                if confidence is not None:
+                    rev["confidence"] = confidence
+
+            existing = next((p for p in proj["points"] if p["id"] == point_id), None) if point_id else None
+            if existing:
+                existing["reviewer"] = reviewer_id
+                existing["section"] = section or existing.get("section", "W")
+                if title:
+                    existing["title"] = title
+                if original_en is not None:
+                    existing["original_en"] = original_en
+                if original_zh is not None:
+                    existing["original_zh"] = original_zh
+                if linked_revisions is not None:
+                    existing["linkedRevisions"] = linked_revisions
+                saved_id = existing["id"]
+            else:
+                if not point_id:
+                    n = 1
+                    existing_ids = {p["id"] for p in proj["points"]}
+                    while f"{reviewer_id}-{section}{n:02d}" in existing_ids:
+                        n += 1
+                    point_id = f"{reviewer_id}-{section}{n:02d}"
+                proj["points"].append({
+                    "id": point_id,
+                    "reviewer": reviewer_id,
+                    "section": section,
+                    "title": title or f"意见 {point_id}",
+                    "original_en": original_en,
+                    "original_zh": original_zh,
+                    "linkedRevisions": linked_revisions or [],
+                })
+                saved_id = point_id
+
+            res = self.save_rebuttal_project(proj, self.reb_state)
+            res["pointId"] = saved_id
+            return res
+
+    def rebuttal_update_draft(
+        self,
+        reviewer_id: str,
+        *,
+        zh: str | None = None,
+        workspace: str | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if reviewer_id not in {r["id"] for r in self.reb_source["reviewers"]}:
+                raise ValueError(f"未找到审稿人: {reviewer_id}")
+            drafts = self.reb_state.setdefault("reviewerDrafts", {})
+            cur = drafts.setdefault(reviewer_id, {"zh": "", "workspace": "", "status": "todo", "updatedAt": ""})
+            if zh is not None:
+                cur["zh"] = zh
+            if workspace is not None:
+                cur["workspace"] = workspace
+            if status in ("todo", "writing", "done"):
+                cur["status"] = status
+            elif cur.get("status") == "todo" and (zh or workspace):
+                cur["status"] = "writing"
+            cur["updatedAt"] = utc_now()
+            self._save_reb_state_locked()
+            return {"ok": True, "reviewer": reviewer_id, "draft": cur}
+
+    def rebuttal_save_consolidated(
+        self,
+        reviewer_id: str,
+        *,
+        english: str,
+        chinese: str = "",
+        label: str = "更新前的整合稿",
+        allow_over_limit: bool = False,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if reviewer_id not in {r["id"] for r in self.reb_source["reviewers"]}:
+                raise ValueError(f"未找到审稿人: {reviewer_id}")
+            limit = self.reb_source["project"]["characterLimit"]
+            check = check_char_limit(english, limit)
+            if not check["withinLimit"] and not allow_over_limit:
+                raise ValueError(
+                    f"英文回复共 {check['charCount']} 字符，超过上限 {limit} 字符（超出 {check['overBy']} 字符）。"
+                )
+            summaries = self.reb_state.setdefault("summaries", {})
+            old = summaries.get(reviewer_id, {"en": "", "zh": "", "updatedAt": "", "generatedAt": "", "sourceSignature": "", "lastJobId": "", "history": []})
+            history = list(old.get("history") or [])
+            if old.get("en") or old.get("zh"):
+                history.insert(0, {
+                    "en": old.get("en", ""),
+                    "zh": old.get("zh", ""),
+                    "updatedAt": old.get("updatedAt", ""),
+                    "sourceSignature": old.get("sourceSignature", ""),
+                    "label": label,
+                })
+            now = utc_now()
+            summaries[reviewer_id] = {
+                "en": english,
+                "zh": chinese,
+                "updatedAt": now,
+                "generatedAt": now,
+                "sourceSignature": old.get("sourceSignature", ""),
+                "lastJobId": old.get("lastJobId", ""),
+                "history": history[:20],
+            }
+            self._save_reb_state_locked()
+            return {"ok": True, "reviewer": reviewer_id, "charCheck": check, "summary": summaries[reviewer_id]}
+
+    def rebuttal_link_revision(
+        self,
+        point_id: str,
+        revision_ids: list[str],
+        *,
+        mode: str = "set",
+    ) -> dict[str, Any]:
+        """Link one or more Revision Studio paragraph IDs to a Rebuttal comment point."""
+        with self._lock:
+            valid_rev_ids = {it["id"] for it in self.manuscript.get("items", [])}
+            unknown = [rid for rid in revision_ids if rid not in valid_rev_ids]
+            if unknown:
+                raise ValueError(f"未知的论文修订段落 ID: {', '.join(unknown)}")
+            proj = json.loads(json.dumps(self.reb_source["project"]))
+            pt = next((p for p in proj["points"] if p["id"] == point_id), None)
+            if not pt:
+                raise ValueError(f"未找到审稿意见 ID: {point_id}")
+            cur = list(pt.get("linkedRevisions") or [])
+            if mode == "add":
+                for rid in revision_ids:
+                    if rid not in cur:
+                        cur.append(rid)
+            elif mode == "remove":
+                cur = [rid for rid in cur if rid not in revision_ids]
+            else:
+                cur = list(dict.fromkeys(revision_ids))
+            pt["linkedRevisions"] = cur
+            res = self.save_rebuttal_project(proj, self.reb_state)
+            res["pointId"] = point_id
+            res["linkedRevisions"] = cur
+            return res
+
+    def export_offline_rebuttal_html(self) -> str:
+        with self._lock:
+            return build_offline_rebuttal_html(self.reb_source, self.reb_state)
+
+    # ------------------------------------------------------------------
+    # Rebuttal Local Codex Consolidation Jobs
+    # ------------------------------------------------------------------
+    def _recover_jobs(self) -> None:
+        for jp in self.jobs_dir.glob("*/job.json"):
+            try:
+                job = json.loads(jp.read_text(encoding="utf-8"))
+                if not JOB_ID_RE.fullmatch(jp.parent.name) or job.get("id") != jp.parent.name:
+                    continue
+                if job.get("status") == "running":
+                    job.update(status="failed", message="服务重启中断了整理，请重新点击；已有稿件已保留。", finishedAt=utc_now())
+                    atomic_write_json(jp, job)
+                self._jobs[job["id"]] = job
+            except Exception:
+                continue
+
+    def _update_job(self, job_id: str, **changes: Any) -> None:
+        with self._lock:
+            self._jobs[job_id].update(changes)
+            atomic_write_json(self.jobs_dir / job_id / "job.json", self._jobs[job_id])
+
+    def start_codex_job(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        with self._lock:
+            if body.get("sourceSha256") != self.reb_source["source_sha256"]:
+                raise ValueError("source_mismatch")
+            job_id = str(body.get("jobId") or uuid.uuid4().hex)
+            who = str(body.get("reviewer") or "")
+            limit = self.reb_source["project"]["characterLimit"]
+            if not JOB_ID_RE.fullmatch(job_id) or who not in {r["id"] for r in self.reb_source["reviewers"]}:
+                raise ValueError("invalid_job")
+            sig = str(body.get("sourceSignature") or "")[:120]
+            materials = body.get("materials")
+            expected = {p["id"]: p for p in self.reb_source["points"] if p["reviewer"] == who}
+            if not isinstance(materials, list) or not materials:
+                raise ValueError("empty_materials")
+            cleaned = []
+            for item in materials:
+                if not isinstance(item, dict) or item.get("id") not in expected:
+                    raise ValueError("invalid_material")
+                p = expected[item["id"]]
+                cleaned.append({
+                    "id": p["id"],
+                    "title": p["title"],
+                    "section": p["section"],
+                    "comment_en": p["original_en"],
+                    "comment_zh": p["original_zh"],
+                    "chinese_full": str(item.get("chinese_full") or ""),
+                    "revision": str(item.get("revision") or ""),
+                })
+            if not any(m["chinese_full"].strip() for m in cleaned):
+                raise ValueError("请先填写这位审稿人的中文最终版，再调用 Codex 整理。")
+
+            payload = {"reviewer": who, "limit": limit, "materials": cleaned}
+            digest = hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode("utf-8")).hexdigest()
+            if job_id in self._jobs:
+                return 202, {"id": job_id, "status": self._jobs[job_id]["status"]}
+            if any(j.get("status") == "running" and j.get("reviewer") == who for j in self._jobs.values()):
+                return 409, {"message": "这位审稿人已有整理任务进行中，请等待完成。"}
+            if not codex_available():
+                return 503, {"message": "未找到本机 Codex CLI，请先安装配置，或通过 MCP 连接任意 AI 助手整理。"}
+
+            active_skills = self.skills.get_active_skills(include_body=True)
+            job_dir = self.jobs_dir / job_id
+            job_dir.mkdir(parents=True, exist_ok=True)
+            job = {
+                "id": job_id,
+                "reviewer": who,
+                "status": "running",
+                "message": "已排队，正在连接本机 Codex（已注入当前 Skills）…",
+                "startedAt": utc_now(),
+                "sourceSignature": sig,
+                "requestDigest": digest,
+            }
+            atomic_write_json(job_dir / "job.json", job)
+            self._jobs[job_id] = job
+
+        def _worker() -> None:
+            try:
+                with self._codex_gate:
+                    result = generate_reply(
+                        payload,
+                        job_dir,
+                        active_skills=active_skills,
+                        progress_callback=lambda msg: self._update_job(job_id, message=msg),
+                    )
+                    self._update_job(job_id, status="succeeded", message="整理完成。", result=result, finishedAt=utc_now())
+            except AIError as exc:
+                self._update_job(job_id, status="failed", message=str(exc), finishedAt=utc_now())
+            except Exception:
+                self._update_job(job_id, status="failed", message="本机整理未完成，请重试；已有稿件已保留。", finishedAt=utc_now())
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return 202, {"id": job_id, "status": "running"}
+
+    def get_codex_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return None
+            return {k: v for k, v in job.items() if k != "requestDigest"}
+
+    # ------------------------------------------------------------------
+    # Usage Issues Log (In-Use Feedback Loop -> usage_issues.json & .md)
+    # ------------------------------------------------------------------
+    def _load_issues(self) -> list[dict[str, Any]]:
+        if self.issues_json_path.is_file():
+            try:
+                data = json.loads(self.issues_json_path.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    return data
+            except Exception:
+                pass
+        return []
+
+    def _sync_issues_files_locked(self) -> None:
+        atomic_write_json(self.issues_json_path, self.issues)
+        lines = [
+            "# Paper Workbench — Usage Issues & Workflow Friction Log",
+            "",
+            f"_Last updated: {utc_now()} · Total logged: {len(self.issues)}_",
+            "",
+            "| ID | Status | Severity | Mode | Title | Context | Logged At |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for iss in self.issues:
+            title_cell = str(iss.get("title", "")).replace("|", "\\|")
+            ctx_cell = str(iss.get("context", "")).replace("|", "\\|")
+            lines.append(
+                f"| `{iss['id']}` | {iss.get('status', 'open')} | {iss.get('severity', 'medium')} | "
+                f"{iss.get('mode', 'revision')} | {title_cell} | {ctx_cell} | {iss.get('createdAt', '')} |"
+            )
+        lines.append("")
+        for iss in self.issues:
+            lines.extend([
+                f"## [{iss['id']}] {iss.get('title', '')}",
+                f"- **Mode**: `{iss.get('mode', 'revision')}` · **Severity**: `{iss.get('severity', 'medium')}` · **Status**: `{iss.get('status', 'open')}`",
+                f"- **Context**: {iss.get('context') or 'N/A'}",
+                f"- **Logged**: {iss.get('createdAt', '')}",
+                "",
+                iss.get("notes", "").strip() or "_(No additional notes)_",
+                "",
+            ])
+        self.issues_md_path.write_text("\n".join(lines), encoding="utf-8")
+
+    def list_issues(self, *, status: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if status and status != "all":
+                return [i for i in self.issues if i.get("status") == status]
+            return list(self.issues)
+
+    def log_issue(
+        self,
+        *,
+        title: str,
+        mode: str = "revision",
+        severity: str = "medium",
+        notes: str = "",
+        context: str = "",
+    ) -> dict[str, Any]:
+        clean_title = title.strip()
+        if not clean_title:
+            raise ValueError("问题标题不能为空。")
+        valid_modes = {"revision", "rebuttal", "latex", "skills", "mcp", "ui"}
+        valid_sev = {"low", "medium", "high", "blocker"}
+        with self._lock:
+            issue = {
+                "id": f"ISS-{len(self.issues) + 1:03d}",
+                "title": clean_title[:200],
+                "mode": mode if mode in valid_modes else "revision",
+                "severity": severity if severity in valid_sev else "medium",
+                "notes": notes.strip()[:10000],
+                "context": context.strip()[:240],
+                "status": "open",
+                "createdAt": utc_now(),
+                "localTime": local_stamp(),
+            }
+            self.issues.insert(0, issue)
+            self._sync_issues_files_locked()
+            return issue
+
+    def update_issue_status(self, issue_id: str, status: str) -> dict[str, Any]:
+        if status not in ("open", "resolved"):
+            raise ValueError("状态仅支持 open 或 resolved。")
+        with self._lock:
+            for iss in self.issues:
+                if iss["id"] == issue_id:
+                    iss["status"] = status
+                    iss["updatedAt"] = utc_now()
+                    self._sync_issues_files_locked()
+                    return iss
+            raise ValueError(f"未找到问题记录: {issue_id}")

@@ -1,0 +1,31 @@
+# Local runtime data, drafts, snapshots, custom skills, and usage issues
+data/
+custom_skills/
+*.log
+
+# Secrets and local environment configs (never commit!)
+.env
+.env.*
+!.env.example
+.texlite.env
+.overleaf.env
+cookies.txt
+*.cookies
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.tmp
