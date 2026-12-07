@@ -100,7 +100,7 @@
       "code": "Method · P1",
       "title": "第 1 段 · 原型匹配与软权重融合公式说明",
       "orig_zh": "在推理阶段，我们计算目标样本与各源端原型的欧氏距离，并选择最近原型进行特征对齐。",
-      "rev_zh": "在目标端单样本推理阶段，我们计算目标样本画像与源端锁定原型集合 $\\{\\mu_k\\}_{k=1}^{K}$ 之间的标准化距离，并通过温度缩放的 Softmax 权重 $w_k$ 构造软加权参考重心，在避免硬匹配边界抖动的同时不引入任何额外可训练参数。",
+      "rev_zh": "在目标端单样本推理阶段，我们计算目标样本画像与源端锁定原型集合 {μ_k}（k = 1, …, K）之间的标准化距离，并通过温度缩放的 Softmax 权重 w_k 构造软加权参考重心，在避免硬匹配边界抖动的同时不引入任何额外可训练参数。",
       "orig_en": "At inference time, we compute the Euclidean distance between the target sample and each source prototype, and select the nearest prototype for feature alignment.",
       "rev_en": "During single-subject inference, we compute standardized distances between the target profile and the locked source prototypes $\\{\\mu_k\\}_{k=1}^{K}$, forming a temperature-scaled soft reference barycenter via weights $w_k$. This eliminates hard-assignment boundary jitter without introducing any additional trainable parameters.",
       "hasProposal": true,

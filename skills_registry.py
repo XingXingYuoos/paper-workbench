@@ -61,15 +61,24 @@ def parse_skill_markdown(text: str, fallback_name: str) -> dict[str, Any]:
                 elif key in ("name", "description", "scope"):
                     meta[key] = val
 
+    def _trim_preview(text: str, limit: int = 180) -> str:
+        text = text.strip()
+        if len(text) <= limit:
+            return text
+        cut = text[:limit].rstrip()
+        if " " in cut and cut.rfind(" ") > limit * 0.6:
+            cut = cut[: cut.rfind(" ")].rstrip(" ,;:-")
+        return cut + "…"
+
     # Extract concise key rules/headings preview for the UI popover
     rules: list[str] = []
     for raw_ln in body.splitlines():
         s = raw_ln.strip()
         if re.match(r"^(?:\d+\.\s+|[-*]\s+)\*\*.+\*\*", s):
             clean = re.sub(r"\*\*", "", re.sub(r"^(?:\d+\.\s+|[-*]\s+)", "", s))
-            rules.append(clean[:160])
+            rules.append(_trim_preview(clean, 180))
         elif s.startswith("## "):
-            rules.append(s[3:].strip()[:120])
+            rules.append(_trim_preview(s[3:].strip(), 120))
         if len(rules) >= 6:
             break
 
@@ -77,7 +86,7 @@ def parse_skill_markdown(text: str, fallback_name: str) -> dict[str, Any]:
         for raw_ln in body.splitlines():
             s = raw_ln.strip()
             if s and not s.startswith("#"):
-                meta["description"] = s[:260]
+                meta["description"] = _trim_preview(s, 260)
                 break
 
     return {
