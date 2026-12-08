@@ -1,10 +1,62 @@
-# Paper Workbench
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/hero-banner-light.svg">
+    <img src="assets/hero-banner-light.svg" alt="Paper Workbench — Unified Academic Manuscript Revision &amp; Peer-Review Rebuttal Studio" width="100%">
+  </picture>
+</p>
 
-**Unified Academic Manuscript Revision & Peer-Review Rebuttal Studio — Zero Third-Party Python Dependencies, Native TexLite / Overleaf / Local TeX Sync, Built-in Skills Registry, and Full Standard MCP Server.**
+<p align="center">
+  <em>Unified academic manuscript revision &amp; peer-review rebuttal studio — zero third-party Python dependencies, native TexLite / Overleaf / Local TeX sync, built-in Skills Selector, and a 29-tool standard MCP server.</em>
+</p>
 
-English · [简体中文](README.zh-CN.md)
+<p align="center">
+  <strong>English</strong> &nbsp;/&nbsp; <a href="README.zh-CN.md">简体中文</a>
+</p>
 
----
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.10%2B%20(Zero%20Deps)-3A3A3C?style=flat&labelColor=1D1D1F" alt="Python 3.10+ Zero Deps">
+  <img src="https://img.shields.io/badge/MCP-29%20Tools%20%7C%20HTTP%20%2B%20Stdio-0071E3?style=flat&labelColor=1D1D1F" alt="MCP 29 Tools">
+  <img src="https://img.shields.io/badge/LaTeX-TexLite%20%7C%20Overleaf%20%7C%20Local-3A3A3C?style=flat&labelColor=1D1D1F" alt="LaTeX Backends">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3A3A3C?style=flat&labelColor=1D1D1F" alt="MIT License"></a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/divider-light.svg">
+    <img src="assets/divider-light.svg" width="100%" alt="">
+  </picture>
+</p>
+
+## Live Studio Preview
+
+Rendered directly from the built-in synthetic demo workspace (`python server.py --port 18092`) with self-hosted SIL OFL-1.1 typography and the **Apple × Linear Optical Lacquer** UI:
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/showcase-revision.png" alt="Paper Workbench Revision Studio — Bilingual Diff and Review Linkages" width="100%">
+      <br/>
+      <strong>01 · Revision Studio</strong><br/>
+      <sub>Bilingual EN/ZH word- &amp; char-level diff, IME-safe Chinese editing, LaTeX sync queue &amp; reviewer anchors</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/showcase-rebuttal.png" alt="Paper Workbench Rebuttal Studio — Weakness Cards and Final Draft Editor" width="100%">
+      <br/>
+      <strong>02 · Rebuttal Studio</strong><br/>
+      <sub>Multi-reviewer workspace, amber Weakness cards, Final vs. Scratchpad drafts &amp; strict Unicode char budget</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/divider-light.svg">
+    <img src="assets/divider-light.svg" width="100%" alt="">
+  </picture>
+</p>
 
 ## Why Paper Workbench?
 

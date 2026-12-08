@@ -1,10 +1,62 @@
-# Paper Workbench · 学术论文精修与审稿回复工作台
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/hero-banner-light.svg">
+    <img src="assets/hero-banner-light.svg" alt="Paper Workbench · 学术论文精修与审稿回复工作台" width="100%">
+  </picture>
+</p>
 
-**零第三方 Python 依赖、原生支持 TexLite / Overleaf / 本地 `.tex`、内置 Skill 选择器与完整标准 MCP 协议的双模式学术工作台。**
+<p align="center">
+  <em>零第三方 Python 依赖、原生支持 TexLite / Overleaf / 本地 `.tex`、内置 Skill 选择器与 29 项标准 MCP 工具的双模式学术工作台。</em>
+</p>
 
-[English](README.md) · 简体中文
+<p align="center">
+  <a href="README.md">English</a> &nbsp;/&nbsp; <strong>简体中文</strong>
+</p>
 
----
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.10%2B%20(Zero%20Deps)-3A3A3C?style=flat&labelColor=1D1D1F" alt="Python 3.10+ 零依赖">
+  <img src="https://img.shields.io/badge/MCP-29%20Tools%20%7C%20HTTP%20%2B%20Stdio-0071E3?style=flat&labelColor=1D1D1F" alt="MCP 29 工具">
+  <img src="https://img.shields.io/badge/LaTeX-TexLite%20%7C%20Overleaf%20%7C%20Local-3A3A3C?style=flat&labelColor=1D1D1F" alt="LaTeX 后端">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3A3A3C?style=flat&labelColor=1D1D1F" alt="MIT 许可"></a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/divider-light.svg">
+    <img src="assets/divider-light.svg" width="100%" alt="">
+  </picture>
+</p>
+
+## 实机界面预览
+
+直接采自内置合成演示工作区（`python server.py --port 18092`），搭载全自托管 SIL OFL-1.1 免费商用字族与 **Apple × Linear 光学漆面**浅色界面：
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/showcase-revision.png" alt="Paper Workbench 论文精修模式" width="100%">
+      <br/>
+      <strong>01 · 论文精修模式（Revision Studio）</strong><br/>
+      <sub>中英双语逐字 Diff 高亮、IME 安全中文编辑、待同步队列与审稿意见双向关联</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/showcase-rebuttal.png" alt="Paper Workbench 审稿回复模式" width="100%">
+      <br/>
+      <strong>02 · 审稿回复模式（Rebuttal Studio）</strong><br/>
+      <sub>多审稿人工作台、暖橙 Weakness 卡片、最终版/工作区双栏与严格英文字符计数</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/divider-light.svg">
+    <img src="assets/divider-light.svg" width="100%" alt="">
+  </picture>
+</p>
 
 ## 核心特性
 
