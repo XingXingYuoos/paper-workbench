@@ -191,6 +191,7 @@ class WorkbenchStore:
                     },
                 },
                 "latex": self.backends.get_summary(self.latest_pdf_path),
+                "includedTex": self.get_included_tex_map(),
                 "skills": {
                     "items": self.skills.list_skills(include_body=False),
                     "active": self.skills.get_active_names(),
@@ -993,6 +994,114 @@ class WorkbenchStore:
             self.rev_state["lastCompile"] = res
             self._save_rev_state_locked()
         return res
+
+    def _asset_search_roots(self) -> tuple[Path, list[Path]]:
+        local_b = self.backends.get("local")
+        tex_dir = getattr(local_b, "tex_dir", self.data_dir)
+        tex_dir = Path(tex_dir).resolve()
+        ws_tex_proj = (self.data_dir / "tex_project").resolve()
+        if ws_tex_proj.is_dir() and (tex_dir == ws_tex_proj or ws_tex_proj in tex_dir.parents):
+            allowed_root = ws_tex_proj
+        elif tex_dir == self.data_dir or self.data_dir in tex_dir.parents:
+            allowed_root = self.data_dir.resolve()
+        else:
+            allowed_root = tex_dir
+        dirs = [tex_dir]
+        for sub in ("figures", "Figures", "figs", "images", "img"):
+            cand = (tex_dir / sub).resolve()
+            if cand.is_dir() and (cand == allowed_root or allowed_root in cand.parents):
+                dirs.append(cand)
+        if allowed_root not in dirs and allowed_root.is_dir():
+            dirs.append(allowed_root)
+        return allowed_root, dirs
+
+    def get_included_tex_map(self) -> dict[str, str]:
+        """Safely read small \\input{...} sub-files (e.g. tables/*.tex) for inline preview."""
+        out: dict[str, str] = {}
+        allowed_root, dirs = self._asset_search_roots()
+        tex_dir = dirs[0]
+        seen: set[str] = set()
+        inp_re = re.compile(r"\\input\{([^}]+)\}")
+        for it in self.manuscript.get("items", []):
+            for field in ("orig_en", "rev_en", "orig_zh", "rev_zh"):
+                txt = it.get(field) or ""
+                if "\\input{" not in txt:
+                    continue
+                for m in inp_re.finditer(txt):
+                    raw = m.group(1).strip()
+                    if not raw or raw in seen or len(out) >= 40:
+                        continue
+                    seen.add(raw)
+                    rel = raw if raw.lower().endswith(".tex") else f"{raw}.tex"
+                    try:
+                        target = (tex_dir / rel.replace("\\", "/")).resolve()
+                    except Exception:
+                        continue
+                    if not (target == allowed_root or allowed_root in target.parents):
+                        continue
+                    if target.is_file() and target.stat().st_size <= 128_000:
+                        content = target.read_text(encoding="utf-8", errors="replace")
+                        out[raw] = content
+                        out[rel] = content
+        return out
+
+    def resolve_latex_asset(self, rel_path: str) -> tuple[Path, str] | None:
+        """Resolve a figure path from \\includegraphics{...} to a displayable image safely."""
+        clean = (rel_path or "").strip().strip('"').strip("'").replace("\\", "/")
+        if not clean or clean.startswith("/") or clean.startswith("~") or ":" in clean:
+            return None
+        allowed_root, dirs = self._asset_search_roots()
+        mime_map = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".svg": "image/svg+xml",
+            ".gif": "image/gif",
+            ".pdf": "application/pdf",
+        }
+        p_obj = Path(clean)
+        cand_names: list[str] = []
+        if p_obj.suffix.lower() == ".pdf":
+            cand_names.extend([str(p_obj.with_suffix(".png")), str(p_obj.with_suffix(".webp")), str(p_obj.with_suffix(".jpg")), clean])
+        elif p_obj.suffix.lower() in mime_map:
+            cand_names.append(clean)
+        else:
+            cand_names.extend([f"{clean}.png", f"{clean}.webp", f"{clean}.jpg", f"{clean}.svg", f"{clean}.pdf", clean])
+
+        found_pdf: Path | None = None
+        for base in dirs:
+            for name in cand_names:
+                try:
+                    target = (base / name).resolve()
+                except Exception:
+                    continue
+                if not (target == allowed_root or allowed_root in target.parents):
+                    continue
+                if target.is_file():
+                    ext = target.suffix.lower()
+                    if ext in mime_map and ext != ".pdf":
+                        return target, mime_map[ext]
+                    if ext == ".pdf" and found_pdf is None:
+                        found_pdf = target
+        if found_pdf is not None:
+            # Optional on-the-fly PDF->PNG cache if pymupdf is available
+            try:
+                cache_dir = self.data_dir / "_fig_cache"
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                key = hashlib.sha256(f"{found_pdf}:{found_pdf.stat().st_mtime_ns}".encode("utf-8")).hexdigest()[:16]
+                cached_png = cache_dir / f"{key}.png"
+                if not cached_png.is_file():
+                    import fitz  # type: ignore
+                    doc = fitz.open(str(found_pdf))
+                    doc[0].get_pixmap(dpi=160, alpha=False).save(str(cached_png))
+                    doc.close()
+                if cached_png.is_file():
+                    return cached_png, "image/png"
+            except Exception:
+                pass
+            return found_pdf, "application/pdf"
+        return None
 
     def push_to_latex(
         self,

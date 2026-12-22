@@ -423,6 +423,16 @@ def make_handler(
                     self._send_bytes(store.live_tex_path.read_bytes(), "text/plain; charset=utf-8", "no-store")
                     return
 
+                if path == "/api/latex/asset":
+                    rel_asset = (qs.get("path") or [""])[0]
+                    resolved = store.resolve_latex_asset(rel_asset)
+                    if not resolved:
+                        self._send_json({"ok": False, "error": "未找到对应插图文件"}, HTTPStatus.NOT_FOUND)
+                        return
+                    asset_path, mime = resolved
+                    self._send_bytes(asset_path.read_bytes(), mime, "private, max-age=300")
+                    return
+
                 if path == "/api/latex/comments":
                     file_path = (qs.get("file") or [None])[0]
                     bname = (qs.get("backend") or [None])[0]

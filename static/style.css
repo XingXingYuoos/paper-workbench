@@ -791,9 +791,44 @@ a:hover { text-decoration: underline; }
 .preview-edit-hint { margin-left: auto; font-size: 10.6px; color: var(--al-accent); opacity: 0.85; cursor: pointer; }
 .preview-edit-hint:hover { text-decoration: underline; opacity: 1; }
 
-.cite-pill { display: inline-flex; align-items: center; padding: 0 5px; margin: 0 2px; border-radius: 5px; background: var(--al-surface); color: var(--al-ink-3); font-family: var(--font-mono); font-size: 10.8px; cursor: help; }
+.cite-pill { display: inline-flex; align-items: center; padding: 0 5px; margin: 0 1.5px; border-radius: 5px; background: rgba(0, 113, 227, 0.08); color: #1d4e89; font-family: var(--font-mono); font-size: 10.8px; font-weight: 600; white-space: nowrap; cursor: help; }
 .diff-del .cite-pill { background: rgba(198, 43, 56, 0.14); color: var(--al-red); }
-.diff-add .cite-pill { background: rgba(0, 113, 227, 0.14); color: var(--al-accent); font-weight: 650; }
+.diff-add .cite-pill { background: rgba(0, 113, 227, 0.16); color: #07559f; font-weight: 700; }
+
+/* Rendered LaTeX Math (KaTeX MathML), Booktabs Tables, Figures & Headings */
+.rendered-math { white-space: normal; display: inline; }
+.rendered-math.is-display-math { display: block; overflow-x: auto; padding: 6px 4px; margin: 6px 0; text-align: center; }
+.rendered-math math { max-width: 100%; font-size: 1.03em; }
+.math-source-fallback { font-family: var(--font-mono); font-size: 11.8px; background: var(--al-surface); padding: 1px 4px; border-radius: 4px; }
+.tex-heading { font-weight: 700; color: var(--al-ink-1); margin: 6px 0 4px; line-height: 1.4; }
+.tex-heading.h-sec { font-size: 1.08em; }
+.tex-heading.h-sub { font-size: 1.01em; color: #1e3a5f; }
+.tex-code-inline { font-family: var(--font-mono); font-size: 0.9em; padding: 0.5px 4px; border-radius: 4px; background: var(--al-surface); }
+.tex-fig-card { margin: 8px 0; padding: 8px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.96); border: 1px solid var(--al-hairline); font-size: 12px; font-weight: 400; line-height: 1.55; color: var(--al-ink-2); white-space: normal; box-shadow: 0 1px 4px rgba(15, 38, 84, 0.04); }
+.tex-fig-card strong { color: #07559f; font-weight: 650; }
+.tex-fig-imgs { display: flex; flex-direction: column; gap: 6px; margin-bottom: 7px; }
+.tex-fig-img { display: block; width: 100%; max-height: 440px; object-fit: contain; border-radius: 6px; background: #ffffff; cursor: zoom-in; border: 1px solid rgba(15, 38, 84, 0.06); }
+.tex-fig-cap { font-size: 11.8px; line-height: 1.55; color: var(--al-ink-2); }
+.tex-table-wrap { position: relative; margin: 8px 0; padding: 8px 10px; border-radius: 10px; background: #ffffff; border: 1px solid var(--al-hairline); font-weight: 400; color: var(--al-ink-1); overflow-x: auto; white-space: normal; box-shadow: 0 1px 4px rgba(15, 38, 84, 0.04); }
+.tex-table-wrap.is-expanded { position: fixed; z-index: 6000; inset: 3vh 3vw; margin: 0; padding: 18px 22px; overflow: auto; box-shadow: 0 24px 72px rgba(15, 23, 42, 0.35); border-radius: 16px; }
+.tex-table-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.tex-table-cap { font-size: 11.8px; font-weight: 650; color: var(--al-ink-1); line-height: 1.45; flex: 1; }
+.tex-table-expand { flex-shrink: 0; height: 22px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--al-hairline-strong); background: var(--al-surface); color: var(--al-ink-2); font-size: 10.8px; font-weight: 600; cursor: pointer; }
+.tex-table-expand:hover { background: var(--al-accent-soft); color: var(--al-accent); border-color: rgba(0, 113, 227, 0.3); }
+.tex-table { width: 100%; border-collapse: collapse; font-size: 11.3px; line-height: 1.42; font-variant-numeric: tabular-nums; }
+.tex-table thead tr:first-child { border-top: 1.8px solid var(--al-ink-1); }
+.tex-table thead { border-bottom: 1px solid var(--al-ink-1); }
+.tex-table tbody { border-bottom: 1.8px solid var(--al-ink-1); }
+.tex-table th, .tex-table td { padding: 3px 6px; text-align: center; white-space: nowrap; }
+.tex-table th:first-child, .tex-table td:first-child { text-align: left; }
+.tex-table th { font-weight: 660; color: var(--al-ink-1); background: rgba(244, 247, 253, 0.72); }
+.tex-table tr.tex-row-sep td { border-top: 1px solid rgba(15, 38, 84, 0.14); }
+.tex-table tr.tex-row-hl td { background: rgba(0, 113, 227, 0.085); font-weight: 600; }
+.tex-gain-up { color: #0c6e54; font-weight: 650; }
+.tex-gain-down { color: #b42318; font-weight: 650; }
+.tex-sig { color: #0c6e54; font-weight: 700; font-size: 0.85em; vertical-align: super; }
+.tex-lightbox { position: fixed; inset: 0; z-index: 7000; background: rgba(15, 23, 42, 0.72); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 24px; cursor: zoom-out; }
+.tex-lightbox img { max-width: 94vw; max-height: 92vh; object-fit: contain; border-radius: 10px; background: #ffffff; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.4); }
 
 .sync-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--al-r-pill); background: var(--al-amber-bg); color: var(--al-amber); font-size: 11px; font-weight: 650; }
 .orig-override-box { background: rgba(198, 43, 56, 0.045); border: 1px solid rgba(198, 43, 56, 0.16); border-radius: var(--al-r-md); padding: 11px 14px; }

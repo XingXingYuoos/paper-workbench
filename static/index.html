@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eef4fd">
 <title>Paper Workbench · 学术论文精修与审稿回复工作台</title>
-<link rel="stylesheet" href="/style.css?v=2.2.1">
+<link rel="stylesheet" href="/style.css?v=2.2.3">
 </head>
 <body>
 <div class="desktop-frame" id="desktop-frame">
@@ -368,7 +368,7 @@
                   <button class="chip-toggle" id="tog-sync-scroll" aria-pressed="true" title="三栏同时滚动时自动保持比例对齐">同步滚动</button>
                   <button class="chip-toggle" id="tog-strike" aria-pressed="false" title="为标红原文添加删除线">删除线</button>
                   <button class="chip-toggle" id="tog-tint" aria-pressed="true" title="为加粗新文保留极淡蓝底衬">淡蓝底</button>
-                  <button class="chip-toggle" id="tog-clean-tex" aria-pressed="true" title="将英文 \\cite{} 折叠为简洁胶囊，不影响推送源码">净读 LaTeX</button>
+                  <button class="chip-toggle" id="tog-clean-tex" aria-pressed="true" title="将中英文中的 \\cite{}、公式与表格渲染为出版级排版（关闭即可查看原始 LaTeX 源码）">渲染 LaTeX</button>
                 </div>
               </div>
             </div>
@@ -1396,6 +1396,7 @@
 </dialog>
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-<script src="/app.js?v=2.2.1"></script>
+<script src="/katex.min.js?v=0.16.22"></script>
+<script src="/app.js?v=2.2.3"></script>
 </body>
 </html>

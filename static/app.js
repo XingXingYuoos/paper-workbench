@@ -65,6 +65,10 @@
     revPendingPatch: {},
     undoStack: { zh: {}, en: {} },
     paraCache: { zh: { orig: [], ai: [] }, en: { orig: [], ai: [] } },
+    citeIndex: new Map(),
+    labelIndex: new Map(),
+    eqNumbers: new Map(),
+    includedTex: {},
 
     rebData: null,
     rebState: null,
@@ -273,16 +277,108 @@
   }
 
   // =========================================================================
-  // HIERARCHICAL LOSSLESS DIFF ENGINE & THREE-PANE PARAGRAPH HELPERS
+  // HIERARCHICAL LOSSLESS DIFF ENGINE & UNIVERSAL LATEX RENDERER (KaTeX)
   // =========================================================================
-  function tokenize(text, isEn) {
+  function mathPattern() {
+    return /\\begin\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}[\s\S]*?\\end\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}|\\input\{[^}]+\}|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)(?:\\.|[^$\\\n])+\$/g;
+  }
+
+  function compressCitationNums(nums) {
+    const uniq = [...new Set(nums)].sort((a, b) => a - b);
+    if (!uniq.length) return '';
+    const out = [];
+    let s = uniq[0];
+    let p = uniq[0];
+    for (let i = 1; i <= uniq.length; i++) {
+      const cur = uniq[i];
+      if (cur === p + 1) { p = cur; continue; }
+      if (p - s >= 2) out.push(`${s}–${p}`);
+      else if (p === s + 1) out.push(`${s}, ${p}`);
+      else out.push(`${s}`);
+      s = cur; p = cur;
+    }
+    return `[${out.join(', ')}]`;
+  }
+
+  function buildManuscriptLatexIndex(manuscript) {
+    const citeMap = new Map();
+    const labelMap = new Map();
+    const eqMap = new Map();
+    let citeSeq = 0;
+    let eqSeq = 0;
+    let figSeq = 0;
+    let tabSeq = 0;
+    const citeRe = /\\(?:citep|citet|citeyearpar|cite)\{([^}]*)\}/g;
+    const eqRe = /\\begin\{(?:equation|align|gather|multline)\}[\s\S]*?\\end\{(?:equation|align|gather|multline)\}/g;
+    const figRe = /\\begin\{figure\*?\}[\s\S]*?\\end\{figure\*?\}/g;
+    const tabRe = /\\begin\{table\*?\}[\s\S]*?\\end\{table\*?\}/g;
+    const secRe = /\\(?:sub)*section\*?\{([^}]+)\}(?:\s*\\label\{([^}]+)\})?/g;
+
+    for (const it of (manuscript?.items || [])) {
+      for (const txt of [it.rev_en || '', it.orig_en || '', it.rev_zh || '', it.orig_zh || '']) {
+        if (!txt) continue;
+        let m;
+        citeRe.lastIndex = 0;
+        while ((m = citeRe.exec(txt)) !== null) {
+          for (const rawKey of m[1].split(',')) {
+            const k = rawKey.trim();
+            if (k && !citeMap.has(k)) citeMap.set(k, ++citeSeq);
+          }
+        }
+      }
+      const primary = it.rev_en || it.orig_en || '';
+      let m;
+      eqRe.lastIndex = 0;
+      while ((m = eqRe.exec(primary)) !== null) {
+        if (!eqMap.has(m[0])) eqMap.set(m[0], ++eqSeq);
+        const lb = (m[0].match(/\\label\{([^}]+)\}/) || [])[1];
+        if (lb && !labelMap.has(lb)) labelMap.set(lb, `(${eqMap.get(m[0])})`);
+      }
+      figRe.lastIndex = 0;
+      while ((m = figRe.exec(primary)) !== null) {
+        figSeq++;
+        const lb = (m[0].match(/\\label\{([^}]+)\}/) || [])[1];
+        if (lb && !labelMap.has(lb)) labelMap.set(lb, `Fig. ${figSeq}`);
+      }
+      tabRe.lastIndex = 0;
+      while ((m = tabRe.exec(primary)) !== null) {
+        tabSeq++;
+        const lb = (m[0].match(/\\label\{([^}]+)\}/) || [])[1];
+        if (lb && !labelMap.has(lb)) labelMap.set(lb, `Table ${tabSeq}`);
+      }
+      secRe.lastIndex = 0;
+      while ((m = secRe.exec(primary)) !== null) {
+        if (m[2] && !labelMap.has(m[2])) labelMap.set(m[2], it.code || m[1]);
+      }
+    }
+    app.citeIndex = citeMap;
+    app.labelIndex = labelMap;
+    app.eqNumbers = eqMap;
+  }
+
+  function tokenizePlain(text, isEn) {
     if (!text) return [];
     if (isEn) {
-      const re = /\\(?:citep|cite|citeyearpar|ref|emph|textbf|texttt)\{[^}]*\}|\\item\b|\\[A-Za-z]+|---|--|\s+|[A-Za-z0-9]+(?:['’\-][A-Za-z0-9]+)*|[^\sA-Za-z0-9]/g;
+      const re = /\\setlength\{\\[A-Za-z]+\}\{[^{}]*\}|\\(?:citep|citet|citeyearpar|cite|eqref|ref|label|section|subsection|subsubsection|paragraph|textit|textbf|emph|texttt)\*?\{[^{}]*\}|\\(?:begin|end)\{(?:itemize|enumerate)\}|\\item\b|\\[%&_]|\\[A-Za-z]+|---|--|\s+|[A-Za-z0-9]+(?:['’\-][A-Za-z0-9]+)*|[^\sA-Za-z0-9]/g;
       return text.match(re) || [];
     }
-    const re = /[A-Za-z0-9]+(?:[.,\-–—/][A-Za-z0-9]+)*|\s+|[\u4e00-\u9fff]|[^\s\u4e00-\u9fffA-Za-z0-9]/g;
+    const re = /\\setlength\{\\[A-Za-z]+\}\{[^{}]*\}|\\(?:citep|citet|citeyearpar|cite|eqref|ref|label|section|subsection|subsubsection|paragraph|textit|textbf|emph|texttt)\*?\{[^{}]*\}|\\(?:begin|end)\{(?:itemize|enumerate)\}|\\item\b|\\[%&_]|\\[A-Za-z]+|---|--|[A-Za-z0-9]+(?:[.,\-–—/][A-Za-z0-9]+)*|\s+|[\u4e00-\u9fff]|[^\s\u4e00-\u9fffA-Za-z0-9]/g;
     return text.match(re) || [];
+  }
+
+  function tokenize(text, isEn) {
+    if (!text) return [];
+    const tokens = [];
+    const re = mathPattern();
+    let last = 0;
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      if (match.index > last) tokens.push(...tokenizePlain(text.slice(last, match.index), isEn));
+      tokens.push(match[0]);
+      last = re.lastIndex;
+    }
+    if (last < text.length) tokens.push(...tokenizePlain(text.slice(last), isEn));
+    return tokens;
   }
 
   function diffTokens(a, b) {
@@ -463,27 +559,273 @@
     return diffLineLevel(orig, rev);
   }
 
-  function formatFragment(text, isEn) {
-    if (!isEn || !app.cleanTex) return escHtml(text);
+  function extractBraceArg(str, cmdStartIdx) {
+    const open = str.indexOf('{', cmdStartIdx);
+    if (open < 0) return '';
+    let depth = 1;
+    let i = open + 1;
+    while (i < str.length && depth > 0) {
+      if (str[i] === '{' && str[i - 1] !== '\\') depth++;
+      else if (str[i] === '}' && str[i - 1] !== '\\') depth--;
+      i++;
+    }
+    return depth === 0 ? str.slice(open + 1, i - 1).trim() : '';
+  }
+
+  function expandPaperCellMacros(raw) {
+    let s = String(raw || '');
+    s = s.replace(/\\(?:pmcellw|pmcell|pgpair)\{([^{}]*)\}\{([^{}]*)\}/g, '$1 ± $2');
+    s = s.replace(/\\(?:numcell|dcell)\{([^{}]*)\}/g, '$1');
+    s = s.replace(/\\siga\b(?:\{\})?/g, '∗');
+    s = s.replace(/\\sigb\b(?:\{\})?/g, '∗∗');
+    s = s.replace(/\\sigc\b(?:\{\})?/g, '∗∗∗');
+    s = s.replace(/\\daga\b(?:\{\})?/g, '†');
+    s = s.replace(/\\dagb\b(?:\{\})?/g, '††');
+    s = s.replace(/\\dagc\b(?:\{\})?/g, '†††');
+    s = s.replace(/\\sigdag\b(?:\{\})?/g, '‹SIGDAG›');
+    s = s.replace(/\\pgup\{([^{}]*)\}/g, '‹PGUP:$1›');
+    s = s.replace(/\\pgdown\{([^{}]*)\}/g, '‹PGDOWN:$1›');
+    s = s.replace(/\\textcolor\{[^}]*\}\{([^{}]*)\}/g, '$1');
+    s = s.replace(/\\(?:textnormal|mbox|rlap)\{([^{}]*)\}/g, '$1');
+    s = s.replace(/\\makebox(?:\[[^\]]*\])*\{([^{}]*)\}/g, '$1');
+    s = s.replace(/\\makecell(?:\[[^\]]*\])?\{([^{}]*)\}/g, (_, inner) => inner.replace(/\\\\/g, ' '));
+    s = s.replace(/\\(?:scriptsize|footnotesize|small|tiny|normalsize|centering|raggedright|raggedleft|nobreak)\b/g, '');
+    s = s.replace(/\\(?:hspace|vspace)\*?\{[^}]*\}/g, '');
+    s = s.replace(/\\,/g, ' ');
+    return s;
+  }
+
+  function decorateCellHtml(html) {
+    return html
+      .replace(/‹SIGDAG›/g, '<span class="tex-sig">†</span>')
+      .replace(/‹PGUP:([^›]*)›/g, ' <span class="tex-gain-up">($1)</span>')
+      .replace(/‹PGDOWN:([^›]*)›/g, ' <span class="tex-gain-down">($1)</span>');
+  }
+
+  function renderLatexFigureCard(raw, isEn) {
+    const capIdx = raw.indexOf('\\caption');
+    const cap = capIdx >= 0 ? extractBraceArg(raw, capIdx) : '';
+    const lb = (raw.match(/\\label\{([^}]+)\}/) || [])[1];
+    const tag = (lb && app.labelIndex.get(lb)) || (isEn ? 'Figure' : '插图');
+    const imgMatches = [...raw.matchAll(/\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}/g)];
+    const wsId = encodeURIComponent(app.workspaces?.activeId || 'default');
+    const imgsHtml = imgMatches.length
+      ? `<div class="tex-fig-imgs">${imgMatches.map((m) => {
+          const figPath = m[1].trim();
+          const url = `/api/latex/asset?path=${encodeURIComponent(figPath)}&ws=${wsId}`;
+          return `<img class="tex-fig-img" src="${url}" alt="${escHtml(figPath)}" title="点击放大查看原图：${escHtml(figPath)}" loading="lazy" data-zoom-src="${url}">`;
+        }).join('')}</div>`
+      : '';
+    const body = cap ? decorateCellHtml(formatFragment(expandPaperCellMacros(cap), isEn)) : escHtml(isEn ? '(Figure block)' : '（插图区块）');
+    return `<div class="tex-fig-card">${imgsHtml}<div class="tex-fig-cap"><strong>${escHtml(tag)}</strong>：${body}</div></div>`;
+  }
+
+  function extractTabularBody(raw) {
+    const m = raw.match(/\\begin\{(tabularx|tabular\*?)\}/);
+    if (!m) return null;
+    const env = m[1];
+    const endTag = `\\end{${env}}`;
+    const endIdx = raw.indexOf(endTag, m.index);
+    if (endIdx < 0) return null;
+    let i = m.index + m[0].length;
+    const skipBrace = () => {
+      while (i < endIdx && /\s/.test(raw[i])) i++;
+      if (raw[i] === '[') {
+        while (i < endIdx && raw[i] !== ']') i++;
+        if (raw[i] === ']') i++;
+      }
+      while (i < endIdx && /\s/.test(raw[i])) i++;
+      if (raw[i] === '{') {
+        let depth = 1;
+        i++;
+        while (i < endIdx && depth > 0) {
+          if (raw[i] === '{' && raw[i - 1] !== '\\') depth++;
+          else if (raw[i] === '}' && raw[i - 1] !== '\\') depth--;
+          i++;
+        }
+      }
+    };
+    if (env === 'tabularx' || env === 'tabular*') skipBrace(); // width arg
+    skipBrace(); // column spec arg
+    return raw.slice(i, endIdx);
+  }
+
+  function renderLatexTableCard(raw, isEn) {
+    const capIdx = raw.indexOf('\\caption');
+    const cap = capIdx >= 0 ? extractBraceArg(raw, capIdx) : '';
+    const lb = (raw.match(/\\label\{([^}]+)\}/) || [])[1];
+    const tag = (lb && app.labelIndex.get(lb)) || (isEn ? 'Table' : '表格');
+    const capHtml = cap
+      ? `<div class="tex-table-cap"><strong>${escHtml(tag)}</strong>：${decorateCellHtml(formatFragment(expandPaperCellMacros(cap), isEn))}</div>`
+      : `<div class="tex-table-cap"><strong>${escHtml(tag)}</strong></div>`;
+    const headBar = `<div class="tex-table-head">${capHtml}<button type="button" class="tex-table-expand" data-expand-table="1">放大查看表格</button></div>`;
+    const rawBody = extractTabularBody(raw);
+    if (!rawBody) {
+      return `<div class="tex-table-wrap">${headBar}<div class="muted">${isEn ? 'Complex LaTeX table — click PDF or disable Render LaTeX to inspect source.' : '复杂 LaTeX 表格，请点顶栏 PDF 预览或关闭「渲染 LaTeX」查看源码。'}</div></div>`;
+    }
+    let body = rawBody
+      .replace(/(?<!\\)%[^\n]*/g, '')
+      .replace(/\\SPGstripe\{[^{}]*\}\{[^{}]*\}/g, '‹ROW_HL›')
+      .replace(/\\methodrow\b/g, '‹ROW_HL›')
+      .replace(/\\rowcolor(?:\[[^\]]*\])?\{[^}]*\}/g, '‹ROW_HL›')
+      .replace(/\\(?:toprule|bottomrule|hline|cline\{[^}]*\}|cmidrule(?:\([^)]*\))?\{[^}]*\}|addlinespace(?:\[[^\]]*\])?|setlength\{[^}]*\}\{[^}]*\}|renewcommand\{[^}]*\}\{[^}]*\}|arrayrulecolor\{[^}]*\})/g, '');
+
+    const firstMid = body.search(/\\midrule\b/);
+    const headPart = firstMid >= 0 ? body.slice(0, firstMid) : '';
+    const bodyPart = firstMid >= 0 ? body.slice(firstMid + 8) : body;
+
+    const parseRows = (src, cellTag) => {
+      const rows = src.split(/\\\\(?:\[[^\]]*\])?/);
+      const outRows = [];
+      let pendingSep = false;
+      for (const rRaw of rows) {
+        let r = rRaw.trim();
+        if (!r) continue;
+        if (/^\\midrule\b/.test(r)) {
+          pendingSep = true;
+          r = r.replace(/\\midrule\b/g, '').trim();
+        }
+        if (!r) continue;
+        const isHl = r.includes('‹ROW_HL›');
+        r = r.replace(/‹ROW_HL›/g, '').trim();
+        if (!r) continue;
+        const clsList = [];
+        if (pendingSep) { clsList.push('tex-row-sep'); pendingSep = false; }
+        if (isHl) clsList.push('tex-row-hl');
+        const cells = r.split(/(?<!\\)&/).map((c) => {
+          let cell = c.trim();
+          let colspan = 1;
+          const mc = cell.match(/^\\multicolumn\{(\d+)\}\{[^}]*\}\{([\s\S]*)\}$/);
+          if (mc) { colspan = Number(mc[1]) || 1; cell = mc[2].trim(); }
+          const mr = cell.match(/^\\multirow(?:\[[^\]]*\])?\{[^}]*\}\{[^}]*\}\{([\s\S]*)\}$/);
+          if (mr) cell = mr[1].trim();
+          const expanded = expandPaperCellMacros(cell);
+          const rendered = decorateCellHtml(formatFragment(expanded, isEn));
+          const attr = colspan > 1 ? ` colspan="${colspan}"` : '';
+          return `<${cellTag}${attr}>${rendered}</${cellTag}>`;
+        });
+        const trAttr = clsList.length ? ` class="${clsList.join(' ')}"` : '';
+        outRows.push(`<tr${trAttr}>${cells.join('')}</tr>`);
+      }
+      return outRows.join('');
+    };
+
+    const thead = headPart.trim() ? `<thead>${parseRows(headPart, 'th')}</thead>` : '';
+    const tbody = `<tbody>${parseRows(bodyPart, 'td')}</tbody>`;
+    return `<div class="tex-table-wrap">${headBar}<table class="tex-table">${thead}${tbody}</table></div>`;
+  }
+
+  function formatPlainFragment(text, isEn) {
+    if (!app.cleanTex) return escHtml(text);
     const parts = [];
-    const re = /\\(?:citep|cite|citeyearpar)\{([^}]*)\}|\\ref\{([^}]*)\}|\\item\b|---|--|~/g;
+    const re = /\\(?:citep|citet|citeyearpar|cite)\{([^}]*)\}|\\eqref\{([^}]*)\}|\\ref\{([^}]*)\}|\\label\{[^}]*\}|\\(?:vspace|hspace|setlength)\*?\{[^{}]*\}(?:\{[^{}]*\})?|\\(?:begin|end)\{(?:itemize|enumerate)\}|\\IEEEPARstart\{([^}]*)\}\{([^}]*)\}|\\section\*?\{([^{}]*)\}|\\subsection\*?\{([^{}]*)\}|\\subsubsection\*?\{([^{}]*)\}|\\paragraph\*?\{([^{}]*)\}|\\textbf\{([^{}]*)\}|\\(?:textit|emph)\{([^{}]*)\}|\\texttt\{([^{}]*)\}|\\(?:noindent|centering|clearpage|newpage|smallskip|medskip|bigskip|FloatBarrier)\b|\\[%&_]|\\item\b|---|--|~/g;
     let last = 0;
     let m;
     while ((m = re.exec(text)) !== null) {
       if (m.index > last) parts.push(escHtml(text.slice(last, m.index)));
       if (m[1] !== undefined) {
         const keys = m[1].split(',').map((s) => s.trim()).filter(Boolean);
-        const label = keys.length === 1 ? keys[0].replace(/\d{4}.*$/, '') : `${keys.length} refs`;
-        parts.push(`<span class="cite-pill" title="${escHtml(m[0])}">[${escHtml(label)}]</span>`);
+        const nums = keys.map((k) => app.citeIndex.get(k)).filter((n) => typeof n === 'number');
+        const label = nums.length === keys.length && nums.length > 0
+          ? compressCitationNums(nums)
+          : `[${keys.length === 1 ? keys[0].replace(/\d{4}.*$/, '') : `${keys.length} refs`}]`;
+        parts.push(`<span class="cite-pill" title="${escHtml(m[0])}">${escHtml(label)}</span>`);
       } else if (m[2] !== undefined) {
-        parts.push(`<span class="cite-pill" title="${escHtml('\\ref{' + m[2] + '}')}">§${escHtml(m[2])}</span>`);
-      } else if (m[0] === '\\item') parts.push('•');
-      else if (m[0] === '---') parts.push('—');
-      else if (m[0] === '--') parts.push('–');
-      else if (m[0] === '~') parts.push(' ');
+        const lbl = app.labelIndex.get(m[2]) || `(${m[2]})`;
+        parts.push(`<span class="cite-pill" title="${escHtml(m[0])}">Eq. ${escHtml(lbl)}</span>`);
+      } else if (m[3] !== undefined) {
+        const lbl = app.labelIndex.get(m[3]) || m[3];
+        parts.push(`<span class="cite-pill" title="${escHtml(m[0])}">${escHtml(lbl)}</span>`);
+      } else if (m[4] !== undefined) {
+        parts.push(escHtml(m[4] + (m[5] || '')));
+      } else if (m[6] !== undefined) {
+        parts.push(`<div class="tex-heading h-sec">${escHtml(m[6])}</div>`);
+      } else if (m[7] !== undefined) {
+        parts.push(`<div class="tex-heading h-sub">${escHtml(m[7])}</div>`);
+      } else if (m[8] !== undefined) {
+        parts.push(`<div class="tex-heading">${escHtml(m[8])}</div>`);
+      } else if (m[9] !== undefined) {
+        parts.push(`<strong>${escHtml(m[9])}</strong> `);
+      } else if (m[10] !== undefined) {
+        parts.push(`<strong>${escHtml(m[10])}</strong>`);
+      } else if (m[11] !== undefined) {
+        parts.push(`<em>${escHtml(m[11])}</em>`);
+      } else if (m[12] !== undefined) {
+        parts.push(`<code class="tex-code-inline">${escHtml(m[12])}</code>`);
+      } else if (/^\\[%&_]$/.test(m[0])) {
+        parts.push(escHtml(m[0].slice(1)));
+      } else if (m[0] === '\\item') {
+        parts.push('• ');
+      } else if (m[0] === '---') {
+        parts.push('—');
+      } else if (m[0] === '--') {
+        parts.push('–');
+      } else if (m[0] === '~') {
+        parts.push(' ');
+      } else {
+        parts.push('');
+      }
       last = re.lastIndex;
     }
     if (last < text.length) parts.push(escHtml(text.slice(last)));
+    return parts.join('');
+  }
+
+  function formatFragment(text, isEn) {
+    if (!app.cleanTex) return escHtml(text);
+    const parts = [];
+    const re = mathPattern();
+    let last = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) parts.push(formatPlainFragment(text.slice(last, m.index), isEn));
+      const raw = m[0];
+      if (/^\\begin\{figure\*?\}/.test(raw)) {
+        parts.push(renderLatexFigureCard(raw, isEn));
+        last = re.lastIndex;
+        continue;
+      }
+      if (/^\\begin\{table\*?\}/.test(raw)) {
+        parts.push(renderLatexTableCard(raw, isEn));
+        last = re.lastIndex;
+        continue;
+      }
+      const inpM = raw.match(/^\\input\{([^}]+)\}$/);
+      if (inpM) {
+        const key = inpM[1].trim();
+        const inc = app.includedTex?.[key] || app.includedTex?.[`${key}.tex`];
+        parts.push(inc ? formatFragment(inc, isEn) : `<span class="cite-pill" title="${escHtml(raw)}">↳ ${escHtml(key)}</span>`);
+        last = re.lastIndex;
+        continue;
+      }
+      const isEnv = raw.startsWith('\\begin{');
+      const displayMode = isEnv || raw.startsWith('$$') || raw.startsWith('\\[');
+      let tex = isEnv
+        ? raw.replace(/^\\begin\{[^}]+\}/, '').replace(/\\end\{[^}]+\}$/, '')
+        : (raw.startsWith('\\(') ? raw.slice(2, -2) : raw.slice(displayMode ? 2 : 1, -(displayMode ? 2 : 1)));
+      const eqLb = (raw.match(/\\label\{([^}]+)\}/) || [])[1];
+      tex = tex.replace(/\\label\{[^}]*\}/g, '').trim();
+      const eqNum = app.eqNumbers.get(raw) || (eqLb && app.labelIndex.get(eqLb)?.replace(/[()]/g, ''));
+      if (eqNum && isEnv) tex += ` \\tag{${eqNum}}`;
+      if (window.katex && typeof window.katex.renderToString === 'function') {
+        try {
+          const mathHtml = window.katex.renderToString(tex, {
+            displayMode,
+            output: 'mathml',
+            throwOnError: false,
+            trust: false,
+            strict: false,
+          });
+          parts.push(`<span class="rendered-math${displayMode ? ' is-display-math' : ''}" title="${escHtml(raw)}">${mathHtml}</span>`);
+        } catch (_) {
+          parts.push(`<span class="math-source-fallback">${escHtml(raw)}</span>`);
+        }
+      } else {
+        parts.push(`<span class="math-source-fallback">${escHtml(raw)}</span>`);
+      }
+      last = re.lastIndex;
+    }
+    if (last < text.length) parts.push(formatPlainFragment(text.slice(last), isEn));
     return parts.join('');
   }
 
@@ -515,14 +857,32 @@
     return { ops, origHtml, revHtml, inlineHtml, delChars, addChars, identical: delChars === 0 && addChars === 0 };
   }
 
-  const splitParagraphs = (text) => String(text || '').replace(/\r\n/g, '\n').split(/\n\s*\n/);
+  function splitParagraphs(text) {
+    const input = String(text || '').replace(/\r\n/g, '\n');
+    const result = [''];
+    const appendPlain = (part) => {
+      const chunks = part.split(/\n\s*\n/);
+      result[result.length - 1] += chunks[0];
+      for (let i = 1; i < chunks.length; i++) result.push(chunks[i]);
+    };
+    const re = /\\begin\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}[\s\S]*?\\end\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(input)) !== null) {
+      appendPlain(input.slice(last, m.index));
+      result[result.length - 1] += m[0];
+      last = re.lastIndex;
+    }
+    appendPlain(input.slice(last));
+    return result;
+  }
 
   function buildParagraphBlocksHtml(ops, side, isEn, langKey) {
     const paras = [''];
     for (const op of ops) {
       if (side === 'orig' && op.type === 'add') continue;
       if (side === 'ai' && op.type === 'del') continue;
-      const chunks = op.text.split(/\n\s*\n/);
+      const chunks = splitParagraphs(op.text);
       for (let c = 0; c < chunks.length; c++) {
         if (c > 0) paras.push('');
         const chunk = chunks[c];
@@ -1452,6 +1812,8 @@
     app.workspaces = data.workspaces || app.workspaces;
     app.manuscript = data.manuscript;
     app.revState = data.revisionState;
+    app.includedTex = data.includedTex || {};
+    buildManuscriptLatexIndex(app.manuscript);
     app.pushHistory = data.pushHistory || [];
     app.latex = data.latex || app.latex;
     app.rebData = data.rebuttal?.data;
@@ -2820,6 +3182,26 @@
     $('zh-final-diff').addEventListener('dblclick', () => openEditFromPreview('zh'));
     $('en-final-diff').addEventListener('dblclick', () => openEditFromPreview('en'));
     $('diff-canvas').addEventListener('click', (e) => {
+      const zoomImg = e.target.closest('img[data-zoom-src]');
+      if (zoomImg) {
+        const lb = document.createElement('div');
+        lb.className = 'tex-lightbox';
+        lb.innerHTML = `<img src="${escHtml(zoomImg.dataset.zoomSrc)}" alt="">`;
+        const closeLb = () => lb.remove();
+        lb.addEventListener('click', closeLb);
+        document.body.appendChild(lb);
+        return;
+      }
+      const expBtn = e.target.closest('[data-expand-table]');
+      if (expBtn) {
+        const wrap = expBtn.closest('.tex-table-wrap');
+        if (wrap) {
+          const next = !wrap.classList.contains('is-expanded');
+          wrap.classList.toggle('is-expanded', next);
+          expBtn.textContent = next ? '收起表格 ✕' : '放大查看表格';
+        }
+        return;
+      }
       const sw = e.target.closest('[data-switch-edit]');
       if (sw) { openEditFromPreview(sw.dataset.switchEdit); return; }
       const adoptBtn = e.target.closest('[data-adopt-lang]');
@@ -3199,6 +3581,14 @@
     wirePeerHover('en-tri-stage');
 
     document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        document.querySelectorAll('.tex-lightbox').forEach((el) => el.remove());
+        document.querySelectorAll('.tex-table-wrap.is-expanded').forEach((el) => {
+          el.classList.remove('is-expanded');
+          const b = el.querySelector('[data-expand-table]');
+          if (b) b.textContent = '放大查看表格';
+        });
+      }
       if (e.altKey && e.key === '1') { e.preventDefault(); setAppMode('revision'); return; }
       if (e.altKey && e.key === '2') { e.preventDefault(); setAppMode('rebuttal'); return; }
       if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
