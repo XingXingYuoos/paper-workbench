@@ -5,71 +5,40 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eef4fd">
 <title>Paper Workbench · 学术论文精修与审稿回复工作台</title>
-<link rel="stylesheet" href="/style.css?v=2.2.3">
+<link rel="stylesheet" href="/style.css?v=2.3.0">
 </head>
 <body>
 <div class="desktop-frame" id="desktop-frame">
   <!-- ====================================================================== -->
-  <!-- APPLE LIQUID GLASS LEFT ACTIVITY RAIL (Inspired by Sanqixian Desktop)   -->
+  <!-- UNIFIED DIRECTORY SIDEBAR (18091 Hub Editorial Style, Retracts to 0px)  -->
   <!-- ====================================================================== -->
-  <aside class="pw-rail" id="pw-rail" aria-label="主工作台导航">
-    <div class="pw-rail-top">
-      <button class="pw-brand-tile" id="btn-workspaces" title="切换或导入论文工作区">
-        <div class="brand-mark" id="brand-mark" aria-hidden="true">PW</div>
-        <div class="pw-brand-copy">
-          <div class="pw-brand-title" id="rail-ws-name">Paper Workbench</div>
-          <div class="pw-brand-sub" id="rail-ws-sub">切换论文工作区 ▾</div>
-        </div>
-      </button>
-
-      <nav class="pw-nav-group" id="mode-switcher" role="tablist" aria-label="核心工作区">
-        <button class="pw-nav-btn" role="tab" data-app-mode="revision" aria-selected="true" title="三栏论文精修 (Alt+1)">
-          <svg class="icon" viewBox="0 0 20 20"><path d="M4.5 15.5h3l8.2-8.2-3-3-8.2 8.2v3zM11.6 5.4l3 3"/></svg>
-          <span class="pw-nav-label">论文精修</span>
-          <span class="pw-nav-badge" id="rail-rev-badge" hidden>0</span>
-        </button>
-        <button class="pw-nav-btn" role="tab" data-app-mode="rebuttal" aria-selected="false" title="审稿回复与字符控字 (Alt+2)">
-          <svg class="icon" viewBox="0 0 20 20"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h9A1.5 1.5 0 0 1 16 5.5v6A1.5 1.5 0 0 1 14.5 13H9l-3.5 3v-3H5.5A1.5 1.5 0 0 1 4 11.5z"/></svg>
-          <span class="pw-nav-label">审稿回复</span>
-          <span class="pw-nav-badge pw-nav-badge-muted" id="rail-reb-badge" hidden>0</span>
-        </button>
-      </nav>
-
-      <div class="pw-rail-divider"></div>
-
-      <div class="pw-nav-group" aria-label="工具与连接">
-        <button class="pw-nav-btn" id="btn-rail-workspaces" title="管理多篇论文工作区与导入本地 .tex">
-          <svg class="icon" viewBox="0 0 20 20"><path d="M3.5 5.5A1.5 1.5 0 0 1 5 4h3.5l1.6 1.8H15A1.5 1.5 0 0 1 16.5 7.3v7.2A1.5 1.5 0 0 1 15 16H5a1.5 1.5 0 0 1-1.5-1.5z"/></svg>
-          <span class="pw-nav-label">论文工作区</span>
-          <span class="pw-nav-badge pw-nav-badge-muted" id="ws-count-badge">1</span>
-        </button>
-        <button class="pw-nav-btn" id="btn-backend-pill" title="切换 LaTeX 后端或选择 TexLite / Overleaf 项目">
-          <svg class="icon" viewBox="0 0 20 20"><path d="M4.5 6.5h11M4.5 10h11M4.5 13.5h7"/></svg>
-          <span class="pw-nav-label">LaTeX 后端</span>
-          <span class="backend-dot" id="backend-dot"></span>
-        </button>
-        <button class="pw-nav-btn" id="btn-skills" title="选择写作与审稿 Skills（同步生效于 MCP 与 Codex）">
-          <svg class="icon" viewBox="0 0 20 20"><path d="m10 3 2 4.5 4.8.7-3.5 3.4.8 4.9L10 14.2 5.9 16.5l.8-4.9-3.5-3.4L8 7.5z"/></svg>
-          <span class="pw-nav-label">Skills 规范</span>
-          <span class="pw-nav-badge pw-nav-badge-muted" id="skills-count-badge">0</span>
-        </button>
-        <button class="pw-nav-btn" id="btn-mcp" title="查看 MCP 服务地址、29 工具列表与一键接入配置">
-          <svg class="icon" viewBox="0 0 20 20"><circle cx="6" cy="10" r="2.2"/><circle cx="14" cy="6" r="2.2"/><circle cx="14" cy="14" r="2.2"/><path d="M8 9l4-2.2M8 11l4 2.2"/></svg>
-          <span class="pw-nav-label">MCP 接口</span>
-        </button>
-      </div>
+  <aside class="pw-rail" id="pw-rail" aria-label="统一论文目录">
+    <div class="hub-dir-head">
+      <span class="hub-dir-kicker" id="hub-dir-kicker">UNIFIED DIRECTORY</span>
+      <button type="button" class="hub-dir-mini-btn" id="btn-rail-workspaces" title="管理多篇论文工作区与导入本地 .tex">管理 (<span id="ws-count-badge">1</span>)</button>
     </div>
+    <div class="hub-dir-search-wrap">
+      <input type="search" id="hub-dir-search" class="hub-dir-search" placeholder="筛选论文或章节标题…" autocomplete="off">
+    </div>
+    <div class="hub-dir-tree" id="hub-dir-tree"></div>
 
-    <div class="pw-rail-bottom">
-      <button class="pw-nav-btn" id="btn-issues" title="记录使用中的问题与流程摩擦（自动写入 usage_issues.md）">
-        <svg class="icon" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6.5v4.2M10 13.5h.01"/></svg>
-        <span class="pw-nav-label">问题记录</span>
-        <span class="pw-nav-badge pw-nav-badge-muted" id="issues-count-badge" hidden>0</span>
-      </button>
-      <button class="pw-nav-btn" id="btn-rail-collapse" title="收起/展开左侧导航轨">
-        <svg class="icon" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12"/></svg>
-        <span class="pw-nav-label" id="rail-collapse-label">收起导航</span>
-      </button>
+    <!-- Compact utility tools + hidden legacy handles for compatibility -->
+    <div class="hub-dir-tools">
+      <nav class="hub-mode-row" id="mode-switcher" role="tablist" aria-label="核心工作区">
+        <button class="hub-tool-pill" role="tab" data-app-mode="revision" aria-selected="true" title="论文精修 (Alt+1)">精修 <span class="pw-nav-badge" id="rail-rev-badge" hidden>0</span></button>
+        <button class="hub-tool-pill" role="tab" data-app-mode="rebuttal" aria-selected="false" title="审稿回复 (Alt+2)">审稿回复 <span class="pw-nav-badge pw-nav-badge-muted" id="rail-reb-badge" hidden>0</span></button>
+      </nav>
+      <div class="hub-util-row">
+        <button type="button" class="hub-util-btn" id="btn-backend-pill" title="切换 LaTeX 后端或 TexLite/Overleaf"><span class="backend-dot" id="backend-dot"></span>后端</button>
+        <button type="button" class="hub-util-btn" id="btn-skills" title="选择写作与审稿 Skills">Skills(<span id="skills-count-badge">0</span>)</button>
+        <button type="button" class="hub-util-btn" id="btn-mcp" title="查看 MCP 服务与 33 工具">MCP</button>
+        <button type="button" class="hub-util-btn" id="btn-issues" title="问题记录">反馈<span class="pw-nav-badge pw-nav-badge-muted" id="issues-count-badge" hidden>0</span></button>
+      </div>
+      <div class="hub-dir-foot">
+        <span class="hub-kbd-hint"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> 切论文</span>
+        <button type="button" class="hub-collapse-btn" id="btn-rail-collapse" title="收起左侧目录 (快捷键 \)"><span id="rail-collapse-label">收起目录</span></button>
+      </div>
+      <button type="button" id="btn-workspaces" hidden><span id="brand-mark">PW</span><span id="rail-ws-name"></span><span id="rail-ws-sub"></span></button>
     </div>
   </aside>
 
@@ -77,77 +46,71 @@
   <!-- MAIN CONTENT SHELL                                                     -->
   <!-- ====================================================================== -->
   <div class="app-shell" id="app-shell" data-mode="revision" data-mobile="detail">
-    <!-- Translucent Optical Topbar -->
+    <!-- Clean 46px Unified Hub Topbar -->
     <header class="topbar">
       <div class="brand">
-        <button type="button" class="btn btn-sm btn-quiet rail-toggle-topbar" id="btn-topbar-rail" aria-pressed="false" title="收起/展开左侧导航栏 (快捷键 \)">
+        <button type="button" class="btn btn-sm btn-quiet rail-toggle-topbar" id="btn-topbar-rail" aria-pressed="true" title="收起/展开左侧目录 (快捷键 \)">
           <svg class="icon" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M7.5 4v12"/></svg>
-          <span id="topbar-rail-label" hidden>导航</span>
+          <span id="topbar-rail-label">目录</span>
         </button>
-        <div class="brand-text">
-          <div class="brand-name-row">
-            <div class="menu-wrap project-menu-wrap">
-              <button type="button" class="project-pill-btn" id="btn-topbar-project" aria-haspopup="true" aria-expanded="false" title="快速切换论文项目或从 TexLite / Overleaf / 本地导入">
-                <span class="brand-name" id="brand-name">Paper Workbench</span>
-                <span class="brand-sep">·</span>
-                <span class="brand-venue" id="brand-venue">LaTeX Manuscript</span>
-                <svg class="icon icon-xs" viewBox="0 0 16 16"><path d="M4.5 6.2 8 9.8l3.5-3.6"/></svg>
-              </button>
-              <div class="popover-menu project-popover" id="project-popover" hidden>
-                <div class="popover-section-head">
-                  <span>我的论文工作区</span>
-                  <button type="button" class="popover-link-btn" id="pop-open-hub">管理 / 导入全部 →</button>
-                </div>
-                <div class="popover-ws-list" id="popover-ws-list"></div>
-                <div class="menu-divider"></div>
-                <div class="popover-section-head">
-                  <span>TexLite 远端论文直达</span>
-                  <button type="button" class="popover-link-btn" id="pop-refresh-tl">刷新</button>
-                </div>
-                <div class="popover-ws-list" id="popover-tl-list"></div>
-                <div class="menu-divider"></div>
-                <div class="popover-footer-actions">
-                  <button type="button" id="pop-import-local">＋ 导入本地 .tex…</button>
-                  <button type="button" id="pop-config-conn">⚙ 配置 TexLite / Overleaf…</button>
-                </div>
-              </div>
+        <span class="hub-mark" aria-hidden="true">PW</span>
+        <div class="menu-wrap project-menu-wrap">
+          <button type="button" class="project-pill-btn" id="btn-topbar-project" aria-haspopup="true" aria-expanded="false" title="管理论文工作区或从 TexLite / Overleaf / 本地导入">
+            <span class="brand-name" id="brand-name">论文修改总台</span>
+            <span class="brand-sep" hidden>·</span>
+            <span class="brand-venue" id="brand-venue" hidden>LaTeX</span>
+            <svg class="icon icon-xs" viewBox="0 0 16 16"><path d="M4.5 6.2 8 9.8l3.5-3.6"/></svg>
+          </button>
+          <div class="popover-menu project-popover" id="project-popover" hidden>
+            <div class="popover-section-head">
+              <span>我的论文工作区</span>
+              <button type="button" class="popover-link-btn" id="pop-open-hub">管理 / 导入全部 →</button>
             </div>
-            <span class="backend-pill-inline" id="backend-status-pill" title="当前 LaTeX 后端与项目">
-              <span id="backend-label">Local TeX</span>
-            </span>
-            <a class="backend-ext" id="backend-open-link" target="_blank" rel="noopener" hidden title="打开远端项目">打开 ↗</a>
+            <div class="popover-ws-list" id="popover-ws-list"></div>
+            <div class="menu-divider"></div>
+            <div class="popover-section-head">
+              <span>TexLite 远端论文直达</span>
+              <button type="button" class="popover-link-btn" id="pop-refresh-tl">刷新</button>
+            </div>
+            <div class="popover-ws-list" id="popover-tl-list"></div>
+            <div class="menu-divider"></div>
+            <div class="popover-footer-actions">
+              <button type="button" id="pop-import-local">＋ 导入本地 .tex…</button>
+              <button type="button" id="pop-config-conn">⚙ 配置 TexLite / Overleaf…</button>
+            </div>
           </div>
         </div>
+        <span class="backend-pill-inline" id="backend-status-pill" hidden title="当前 LaTeX 后端与项目">
+          <span id="backend-label">Local TeX</span>
+        </span>
+        <a class="backend-ext" id="backend-open-link" target="_blank" rel="noopener" hidden title="打开远端项目">打开 ↗</a>
       </div>
 
+      <!-- Center: Instant Paper Switcher Pills (Like 18091 Hub) -->
+      <div class="paper-tabs" id="topbar-paper-tabs" role="tablist" aria-label="快速切换论文"></div>
+
       <div class="top-actions">
-        <span class="save-status" id="save-status" role="status" aria-live="polite">正在连接…</span>
-        <button class="btn btn-quiet btn-sm" id="btn-open-browser" hidden title="在默认浏览器中打开当前工作台（网页版与客户端实时共享同一工作区）">
-          <svg class="icon" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M3.5 10h13M10 3a11 11 0 0 1 0 14M10 3a11 11 0 0 0 0 14"/></svg>
-          <span class="hide-md">网页版打开 ↗</span>
+        <span class="save-status" id="save-status" role="status" aria-live="polite">就绪</span>
+        <div class="segment top-read-seg" id="top-read-seg" role="group" aria-label="阅读模式">
+          <button type="button" data-read-mode="full" aria-pressed="true" title="全文连续三栏稿纸阅读与原地编辑">全文阅读</button>
+          <button type="button" data-read-mode="studio" aria-pressed="false" title="聚焦单节三栏精修、段落采用与批注">三栏精修</button>
+        </div>
+        <button class="btn btn-quiet btn-sm" id="btn-open-browser" hidden title="在浏览器打开当前工作台（实时互通）">
+          <span class="hide-lg">网页版 ↗</span>
         </button>
 
         <!-- Revision Mode Actions -->
         <div class="mode-actions" id="rev-top-actions">
-          <button class="btn btn-quiet" id="btn-sync" title="从当前 LaTeX 后端拉取最新 .tex 并校验锚点">
-            <svg class="icon" viewBox="0 0 20 20"><path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6M16.5 3.5v3.5H13"/></svg>
-            <span class="hide-md">同步</span>
-          </button>
-          <button class="btn btn-quiet" id="btn-comments" title="查看并回复 TexLite / Overleaf / 本地行内审阅评论">
-            <svg class="icon" viewBox="0 0 20 20"><path d="M4.5 5.5h11v7.5H9l-3 2.5V13H4.5z"/></svg>
-            <span class="hide-lg">评论</span>
-          </button>
-          <button class="btn btn-quiet" id="btn-pdf" title="站内预览最新编译的 PDF">
-            <svg class="icon" viewBox="0 0 20 20"><path d="M6 2.8h5.6L15.8 7v10.2H6z"/><path d="M11.6 2.8V7h4.2M8.2 11h5.4M8.2 13.8h3.6"/></svg>
-            <span class="hide-md">PDF</span>
-          </button>
+          <button class="btn btn-quiet" id="btn-pdf" title="站内预览最新编译的 PDF">PDF</button>
+          <button class="btn btn-quiet" id="btn-sync" title="从当前 LaTeX 后端拉取最新 .tex 并校验锚点">同步</button>
+          <button class="btn btn-quiet" id="btn-comments" hidden title="查看并回复行内审阅评论">评论</button>
           <button class="btn btn-amber-soft" id="btn-zh-sync-list" hidden title="查看中文已改、待同步英文 LaTeX 的段落">
             <span>待译</span>
             <span class="push-badge amber-badge" id="zh-sync-badge">0</span>
           </button>
           <div class="menu-wrap">
             <button class="btn btn-quiet" id="btn-more" aria-haspopup="true" aria-expanded="false">
-              <span class="hide-md">更多</span>
+              <span>更多</span>
               <svg class="icon icon-xs" viewBox="0 0 16 16"><path d="M4.5 6.2 8 9.8l3.5-3.6"/></svg>
             </button>
             <div class="popover-menu" id="more-menu" hidden>
@@ -164,7 +127,6 @@
             </div>
           </div>
           <button class="btn btn-primary" id="btn-push">
-            <svg class="icon" viewBox="0 0 20 20"><path d="M10 14V4m-3.6 3.6L10 4l3.6 3.6M4 15.5h12"/></svg>
             <span>推送</span>
             <span class="push-badge" id="push-count-badge">0</span>
           </button>
@@ -277,13 +239,50 @@
         <button id="mob-detail" aria-pressed="true">三栏定稿</button>
       </div>
 
-      <main class="workspace" id="workspace">
+      <!-- ================================================================== -->
+      <!-- FULL-PAPER CONTINUOUS THREE-COLUMN EDITORIAL READER (18091 STYLE)  -->
+      <!-- ================================================================== -->
+      <section class="fp-reader" id="fullpaper-reader" aria-label="全文连续三栏稿纸">
+        <article class="fp-sheet" id="fp-sheet" data-cols="tri" data-lang="zh">
+          <div class="fp-sheet-head">
+            <div class="fp-sheet-title-col">
+              <h1 class="fp-sheet-title" id="fp-sheet-title">Paper Workbench</h1>
+              <div class="fp-sheet-sub" id="fp-sheet-sub">加载中…</div>
+            </div>
+            <div class="fp-sheet-tools">
+              <div class="fp-seg" id="fp-col-seg" role="group" aria-label="显示列">
+                <button type="button" data-fp-col="orig" aria-pressed="false">原稿</button>
+                <button type="button" data-fp-col="ai" aria-pressed="false">拟改</button>
+                <button type="button" data-fp-col="final" aria-pressed="false">定稿</button>
+                <button type="button" data-fp-col="tri" aria-pressed="true">三栏对照</button>
+              </div>
+              <div class="fp-seg" id="fp-lang-seg" role="group" aria-label="显示语言">
+                <button type="button" data-fp-lang="zh" aria-pressed="true">中文</button>
+                <button type="button" data-fp-lang="en" aria-pressed="false">English</button>
+                <button type="button" data-fp-lang="both" aria-pressed="false">中英对照</button>
+              </div>
+              <div class="fp-seg" id="fp-view-seg" role="group" aria-label="阅读方式">
+                <button type="button" data-fp-view="full" aria-pressed="true">全文阅读</button>
+                <button type="button" data-fp-view="studio" aria-pressed="false">单节精修</button>
+              </div>
+              <button type="button" class="chip-toggle" id="fp-tog-clean-tex" aria-pressed="true" title="渲染公式、引文编号与图表（关闭查看原始 LaTeX）">渲染 LaTeX</button>
+            </div>
+          </div>
+
+          <div class="fp-cols-head" id="fp-cols-head">
+            <div class="fp-col-h col-orig"><span class="fp-col-title">① 原稿</span><span class="fp-col-pill red">删改标红</span></div>
+            <div class="fp-col-h col-ai"><span class="fp-col-title">② 拟改（点击填入）</span><span class="fp-col-pill blue">新增标蓝</span></div>
+            <div class="fp-col-h col-final"><span class="fp-col-title">③ 我的定稿（点击段落编辑）</span><span class="fp-col-pill blue">相对原稿标蓝</span></div>
+          </div>
+
+          <div class="fp-sections-body" id="fp-sections-body"></div>
+        </article>
+      </section>
+
+      <main class="workspace" id="workspace" hidden>
         <aside class="panel outline-panel" aria-label="文章修改目录">
           <div class="outline-head">
-            <div>
-              <div class="kicker">MANUSCRIPT DIRECTORY</div>
-              <h1 class="panel-title">文章修改目录 <small id="list-count"></small></h1>
-            </div>
+            <h1 class="panel-title">目录 <small id="list-count"></small></h1>
             <button class="btn btn-sm btn-subtle" id="btn-approve-section" title="将当前视图中有修订提案的段落全部标为已确认">全部确认</button>
           </div>
 
@@ -1397,6 +1396,6 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <script src="/katex.min.js?v=0.16.22"></script>
-<script src="/app.js?v=2.2.3"></script>
+<script src="/app.js?v=2.3.0"></script>
 </body>
 </html>

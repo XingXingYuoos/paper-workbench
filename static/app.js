@@ -51,6 +51,10 @@
     activeSection: 'all',
     activeId: '',
     revFilter: 'all',
+    fullPaperMode: readPref('pw:fullPaperMode', '1') !== '0', // true = 18091 full-paper continuous sheet | false = single-section studio
+    fpColMode: readPref('pw:fpColMode', 'tri'), // orig | ai | final | tri
+    fpLang: readPref('pw:fpLang', 'zh'), // zh | en | both
+    hubDirSearch: '',
     revLang: readPref('pw:revLang', 'both'),
     revView: readPref('pw:revView', 'tri'), // tri | inline | side | stacked
     finalMode: { zh: 'preview', en: 'preview' }, // preview | edit | vs-orig | vs-ai | vs-baseline
@@ -203,13 +207,25 @@
   // =========================================================================
   function applyShellState() {
     $('desktop-frame').classList.toggle('rail-collapsed', app.railCollapsed);
-    $('rail-collapse-label').textContent = app.railCollapsed ? '展开导航' : '收起导航';
+    $('rail-collapse-label').textContent = app.railCollapsed ? '展开目录' : '收起目录';
     const topRailBtn = $('btn-topbar-rail');
     if (topRailBtn) {
       topRailBtn.setAttribute('aria-pressed', String(!app.railCollapsed));
-      topRailBtn.title = app.railCollapsed ? '展开左侧导航栏 (快捷键 \\)' : '收起左侧导航栏 (快捷键 \\)';
-      $('topbar-rail-label').hidden = !app.railCollapsed;
+      topRailBtn.title = app.railCollapsed ? '展开左侧目录 (快捷键 \\)' : '收起左侧目录 (快捷键 \\)';
+      $('topbar-rail-label').hidden = false;
     }
+
+    const isFp = app.mode === 'revision' && app.fullPaperMode;
+    $('app-shell').classList.toggle('is-fullpaper-mode', isFp);
+    $('fullpaper-reader').hidden = !isFp;
+    $('workspace').hidden = isFp;
+    updateSegment($('top-read-seg'), 'readMode', app.fullPaperMode ? 'full' : 'studio');
+    updateSegment($('fp-view-seg'), 'fpView', app.fullPaperMode ? 'full' : 'studio');
+    updateSegment($('fp-col-seg'), 'fpCol', app.fpColMode);
+    updateSegment($('fp-lang-seg'), 'fpLang', app.fpLang);
+    $('fp-tog-clean-tex').setAttribute('aria-pressed', String(app.cleanTex));
+    $('fp-sheet').dataset.cols = app.fpColMode;
+    $('fp-sheet').dataset.lang = app.fpLang;
 
     const wsEl = $('workspace');
     wsEl.classList.toggle('sidebar-collapsed', app.sidebarCollapsed);
@@ -255,8 +271,22 @@
     $('brand-mark').textContent = mark;
     $('rail-ws-name').textContent = brand;
     $('rail-ws-sub').textContent = app.workspaces?.singleMode ? '单工作区模式' : `${(app.workspaces?.items || []).length} 个工作区 · 切换 ▾`;
-    $('brand-name').textContent = brand;
+    $('brand-name').textContent = '论文修改总台';
     $('brand-venue').textContent = venue;
+
+    // Render topbar instant paper tabs (18091 style)
+    const wsItems = app.workspaces?.items || [];
+    const realWs = wsItems.filter((w) => w.id !== 'demo-workspace');
+    const shownTabs = realWs.length ? realWs : wsItems;
+    const tabsEl = $('topbar-paper-tabs');
+    if (tabsEl) {
+      tabsEl.innerHTML = shownTabs.map((w) => {
+        const shortName = (w.name || w.id).split('·')[0].trim();
+        const shortVenue = (w.venue || '').replace(/IEEE Transactions on Cybernetics/i, 'IEEE TCYB').replace(/ACL 2027 Main.*/i, 'ACL Main').replace(/IEEE ICME 2027.*/i, 'ICME 2027').slice(0, 16);
+        return `<button type="button" class="paper-tab" role="tab" data-top-ws="${escHtml(w.id)}" aria-selected="${String(Boolean(w.active))}" title="${escHtml(w.name)} (${escHtml(w.venue || '')})"><span class="paper-tab-dot"></span><span>${escHtml(shortName)}</span>${shortVenue ? `<span class="paper-tab-venue">${escHtml(shortVenue)}</span>` : ''}</button>`;
+      }).join('');
+    }
+    renderHubDirectoryTree();
 
     const cur = app.latex?.current || {};
     const bName = cur.name || app.latex?.activeBackend || 'Local TeX';
@@ -281,6 +311,119 @@
   // =========================================================================
   function mathPattern() {
     return /\\begin\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}[\s\S]*?\\end\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}|\\input\{[^}]+\}|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)(?:\\.|[^$\\\n])+\$/g;
+  }
+
+  function readBalancedGroup(str, startIdx, openCh = '{', closeCh = '}') {
+    let i = startIdx;
+    while (i < str.length && /\s/.test(str[i])) i++;
+    if (str[i] !== openCh) return null;
+    let depth = 1;
+    let j = i + 1;
+    while (j < str.length && depth > 0) {
+      if (str[j] === '\\' && j + 1 < str.length) { j += 2; continue; }
+      if (str[j] === openCh) depth++;
+      else if (str[j] === closeCh) depth--;
+      j++;
+    }
+    if (depth !== 0) return null;
+    return { content: str.slice(i + 1, j - 1), end: j };
+  }
+
+  function expandBalancedMacro(str, cmdName, argCount, replacer, optionalPrefixCount = 0) {
+    const token = '\\' + cmdName;
+    let out = str;
+    for (let pass = 0; pass < 6; pass++) {
+      let changed = false;
+      let res = '';
+      let idx = 0;
+      while (idx < out.length) {
+        const hit = out.indexOf(token, idx);
+        if (hit < 0) { res += out.slice(idx); break; }
+        const after = hit + token.length;
+        const nextCh = out[after] || '';
+        if (/[A-Za-z@]/.test(nextCh)) {
+          res += out.slice(idx, after);
+          idx = after;
+          continue;
+        }
+        let pos = after;
+        if (out[pos] === '*') pos++;
+        const optArgs = [];
+        for (let k = 0; k < optionalPrefixCount; k++) {
+          const g = readBalancedGroup(out, pos, '[', ']');
+          if (!g) break;
+          optArgs.push(g.content);
+          pos = g.end;
+        }
+        const args = [];
+        let ok = true;
+        for (let k = 0; k < argCount; k++) {
+          const g = readBalancedGroup(out, pos, '{', '}');
+          if (!g) { ok = false; break; }
+          args.push(g.content);
+          pos = g.end;
+        }
+        if (!ok) {
+          res += out.slice(idx, after);
+          idx = after;
+          continue;
+        }
+        res += out.slice(idx, hit) + replacer(args, optArgs);
+        idx = pos;
+        changed = true;
+      }
+      out = res;
+      if (!changed) break;
+    }
+    return out;
+  }
+
+  function unwrapBalancedTwoColumn(str) {
+    let out = str;
+    let guard = 0;
+    while (out.includes('\\twocolumn') && guard++ < 20) {
+      const hit = out.indexOf('\\twocolumn');
+      const g = readBalancedGroup(out, hit + 10, '[', ']');
+      if (!g) break;
+      let inner = g.content.trim();
+      if (inner.startsWith('{') && inner.endsWith('}')) inner = inner.slice(1, -1).trim();
+      // Wrap standalone caption+tabular or caption+includegraphics inside table/figure so renderer handles them!
+      const isTable = /\\begin\{tabular/.test(inner);
+      const isFig = /\\includegraphics/.test(inner);
+      const wrapped = isTable && !/\\begin\{table/.test(inner)
+        ? `\n\\begin{table*}[t]\n${inner}\n\\end{table*}\n`
+        : (isFig && !/\\begin\{figure/.test(inner)
+          ? `\n\\begin{figure*}[t]\n${inner}\n\\end{figure*}\n`
+          : `\n${inner}\n`);
+      out = out.slice(0, hit) + wrapped + out.slice(g.end);
+    }
+    return out;
+  }
+
+  function preprocessDisplayLatex(raw) {
+    let s = String(raw || '');
+    // Unwrap \IfFileExists{file}{true}{false} -> true
+    s = expandBalancedMacro(s, 'IfFileExists', 3, ([_f, yes]) => yes);
+    // Strip \makeatletter ... \makeatother helper macro declarations
+    s = s.replace(/\\makeatletter[\s\S]*?\\makeatother/g, '');
+    s = expandBalancedMacro(s, 'newcommand', 2, () => '', 1);
+    s = expandBalancedMacro(s, 'renewcommand', 2, () => '', 1);
+    // Convert \twocolumn[...] blocks into renderable figure*/table* floats
+    s = unwrapBalancedTwoColumn(s);
+    // Convert standalone \def\@captype{figure|table} ... blocks (not already inside figure/table) into floats
+    if (!/\\begin\{(?:figure|table)/.test(s) && /\\includegraphics/.test(s)) {
+      s = s.replace(/(\\includegraphics(?:\[[^\]]*\])?\{[^}]+\}[\s\S]*?(?:\\caption\{[\s\S]*?\}|(?=\n\n|$)))/g, '\\begin{figure*}[t]\n$1\n\\end{figure*}');
+    }
+    // Clean standalone \begin{abstract} / \end{abstract} / \begingroup / \endgroup / layout macros
+    s = s.replace(/\\(?:begin|end)\{(?:abstract|center|minipage)\}(?:\[[^\]]*\])?(?:\{[^}]*\})?/g, '');
+    s = s.replace(/\{\\interlinepenalty=\d+\s*([\s\S]*?)\}/g, '$1');
+    s = s.replace(/\\interlinepenalty=\d+\s*/g, '');
+    s = s.replace(/\\(?:begingroup|endgroup|[A-Za-z]+Set(?:Fig|Table)Cap|selectfont|par|centering|noindent|clearpage|newpage|smallskip|medskip|bigskip|FloatBarrier|scriptsize|footnotesize|small|tiny|normalsize|large|Large|raggedright|raggedleft|nobreak)\b/g, '');
+    s = s.replace(/\\def\\@captype\{[^}]*\}/g, '');
+    s = s.replace(/\\fontsize\{[^}]*\}\{[^}]*\}/g, '');
+    s = s.replace(/\\setlength\{[^}]*\}\{[^}]*\}/g, '');
+    s = s.replace(/\\(?:vspace|hspace)\*?\{[^}]*\}/g, '');
+    return s;
   }
 
   function compressCitationNums(nums) {
@@ -574,8 +717,21 @@
 
   function expandPaperCellMacros(raw) {
     let s = String(raw || '');
-    s = s.replace(/\\(?:pmcellw|pmcell|pgpair)\{([^{}]*)\}\{([^{}]*)\}/g, '$1 ± $2');
-    s = s.replace(/\\(?:numcell|dcell)\{([^{}]*)\}/g, '$1');
+    s = expandBalancedMacro(s, 'pmcellw', 2, ([a, b]) => `${a} ± ${b}`);
+    s = expandBalancedMacro(s, 'pmcell', 2, ([a, b]) => `${a} ± ${b}`);
+    s = expandBalancedMacro(s, 'pgpair', 2, ([a, b]) => `${a} ± ${b}`);
+    s = expandBalancedMacro(s, 'numcell', 1, ([a]) => a);
+    s = expandBalancedMacro(s, 'dcell', 1, ([a]) => a);
+    s = expandBalancedMacro(s, 'shortstack', 1, ([a]) => a.replace(/\\\\/g, ' '), 1);
+    s = expandBalancedMacro(s, 'pgup', 1, ([a]) => `‹PGUP:${a}›`);
+    s = expandBalancedMacro(s, 'pgdown', 1, ([a]) => `‹PGDOWN:${a}›`);
+    s = expandBalancedMacro(s, 'textcolor', 2, ([_c, txt]) => txt);
+    s = expandBalancedMacro(s, 'textnormal', 1, ([a]) => a);
+    s = expandBalancedMacro(s, 'mbox', 1, ([a]) => a);
+    s = expandBalancedMacro(s, 'rlap', 1, ([a]) => a);
+    s = expandBalancedMacro(s, 'makebox', 1, ([a]) => a, 2);
+    s = expandBalancedMacro(s, 'makecell', 1, ([a]) => a.replace(/\\\\/g, ' '), 1);
+    s = expandBalancedMacro(s, 'resizebox', 3, ([_w, _h, body]) => body);
     s = s.replace(/\\siga\b(?:\{\})?/g, '∗');
     s = s.replace(/\\sigb\b(?:\{\})?/g, '∗∗');
     s = s.replace(/\\sigc\b(?:\{\})?/g, '∗∗∗');
@@ -583,13 +739,8 @@
     s = s.replace(/\\dagb\b(?:\{\})?/g, '††');
     s = s.replace(/\\dagc\b(?:\{\})?/g, '†††');
     s = s.replace(/\\sigdag\b(?:\{\})?/g, '‹SIGDAG›');
-    s = s.replace(/\\pgup\{([^{}]*)\}/g, '‹PGUP:$1›');
-    s = s.replace(/\\pgdown\{([^{}]*)\}/g, '‹PGDOWN:$1›');
-    s = s.replace(/\\textcolor\{[^}]*\}\{([^{}]*)\}/g, '$1');
-    s = s.replace(/\\(?:textnormal|mbox|rlap)\{([^{}]*)\}/g, '$1');
-    s = s.replace(/\\makebox(?:\[[^\]]*\])*\{([^{}]*)\}/g, '$1');
-    s = s.replace(/\\makecell(?:\[[^\]]*\])?\{([^{}]*)\}/g, (_, inner) => inner.replace(/\\\\/g, ' '));
-    s = s.replace(/\\(?:scriptsize|footnotesize|small|tiny|normalsize|centering|raggedright|raggedleft|nobreak)\b/g, '');
+    s = s.replace(/\\(?:scriptsize|footnotesize|small|tiny|normalsize|centering|raggedright|raggedleft|nobreak|selectfont|begingroup|endgroup|par)\b/g, '');
+    s = s.replace(/\\fontsize\{[^}]*\}\{[^}]*\}/g, '');
     s = s.replace(/\\(?:hspace|vspace)\*?\{[^}]*\}/g, '');
     s = s.replace(/\\,/g, ' ');
     return s;
@@ -669,6 +820,7 @@
       .replace(/\\methodrow\b/g, '‹ROW_HL›')
       .replace(/\\rowcolor(?:\[[^\]]*\])?\{[^}]*\}/g, '‹ROW_HL›')
       .replace(/\\(?:toprule|bottomrule|hline|cline\{[^}]*\}|cmidrule(?:\([^)]*\))?\{[^}]*\}|addlinespace(?:\[[^\]]*\])?|setlength\{[^}]*\}\{[^}]*\}|renewcommand\{[^}]*\}\{[^}]*\}|arrayrulecolor\{[^}]*\})/g, '');
+    body = expandBalancedMacro(body, 'shortstack', 1, ([a]) => a.replace(/\\\\/g, ' '), 1);
 
     const firstMid = body.search(/\\midrule\b/);
     const headPart = firstMid >= 0 ? body.slice(0, firstMid) : '';
@@ -695,10 +847,24 @@
         const cells = r.split(/(?<!\\)&/).map((c) => {
           let cell = c.trim();
           let colspan = 1;
-          const mc = cell.match(/^\\multicolumn\{(\d+)\}\{[^}]*\}\{([\s\S]*)\}$/);
-          if (mc) { colspan = Number(mc[1]) || 1; cell = mc[2].trim(); }
-          const mr = cell.match(/^\\multirow(?:\[[^\]]*\])?\{[^}]*\}\{[^}]*\}\{([\s\S]*)\}$/);
-          if (mr) cell = mr[1].trim();
+          if (cell.startsWith('\\multicolumn')) {
+            const g1 = readBalancedGroup(cell, 12);
+            const g2 = g1 ? readBalancedGroup(cell, g1.end) : null;
+            const g3 = g2 ? readBalancedGroup(cell, g2.end) : null;
+            if (g1 && g2 && g3) {
+              colspan = Number(g1.content.trim()) || 1;
+              cell = g3.content.trim();
+            }
+          }
+          if (cell.startsWith('\\multirow')) {
+            let p = 9;
+            const opt = readBalancedGroup(cell, p, '[', ']');
+            if (opt) p = opt.end;
+            const g1 = readBalancedGroup(cell, p);
+            const g2 = g1 ? readBalancedGroup(cell, g1.end) : null;
+            const g3 = g2 ? readBalancedGroup(cell, g2.end) : null;
+            if (g3) cell = g3.content.trim();
+          }
           const expanded = expandPaperCellMacros(cell);
           const rendered = decorateCellHtml(formatFragment(expanded, isEn));
           const attr = colspan > 1 ? ` colspan="${colspan}"` : '';
@@ -717,12 +883,35 @@
 
   function formatPlainFragment(text, isEn) {
     if (!app.cleanTex) return escHtml(text);
+    // Expand nested-brace styling/heading/macro commands cleanly using sentinel markers before escaping
+    let src = expandPaperCellMacros(text);
+    const wrapMarkers = [];
+    const stashHtml = (html) => {
+      const id = wrapMarkers.length;
+      wrapMarkers.push(html);
+      return `‹STASH_${id}›`;
+    };
+    const renderNested = (inner) => formatFragment(inner, isEn);
+
+    src = expandBalancedMacro(src, 'section', 1, ([a]) => stashHtml(`<div class="tex-heading h-sec">${renderNested(a)}</div>`));
+    src = expandBalancedMacro(src, 'subsection', 1, ([a]) => stashHtml(`<div class="tex-heading h-sub">${renderNested(a)}</div>`));
+    src = expandBalancedMacro(src, 'subsubsection', 1, ([a]) => stashHtml(`<div class="tex-heading">${renderNested(a)}</div>`));
+    src = expandBalancedMacro(src, 'paragraph', 1, ([a]) => stashHtml(`<strong>${renderNested(a)}</strong> `));
+    src = expandBalancedMacro(src, 'textbf', 1, ([a]) => stashHtml(`<strong>${renderNested(a)}</strong>`));
+    src = expandBalancedMacro(src, 'textit', 1, ([a]) => stashHtml(`<em>${renderNested(a)}</em>`));
+    src = expandBalancedMacro(src, 'emph', 1, ([a]) => stashHtml(`<em>${renderNested(a)}</em>`));
+    src = expandBalancedMacro(src, 'underline', 1, ([a]) => stashHtml(`<u>${renderNested(a)}</u>`));
+    src = expandBalancedMacro(src, 'textsc', 1, ([a]) => stashHtml(`<span style="font-variant:small-caps">${renderNested(a)}</span>`));
+    src = expandBalancedMacro(src, 'texttt', 1, ([a]) => stashHtml(`<code class="tex-code-inline">${escHtml(a)}</code>`));
+    src = expandBalancedMacro(src, 'caption', 1, ([a]) => stashHtml(`<div class="tex-fig-cap">${renderNested(a)}</div>`));
+    src = expandBalancedMacro(src, 'IEEEPARstart', 2, ([a, b]) => a + b);
+
     const parts = [];
-    const re = /\\(?:citep|citet|citeyearpar|cite)\{([^}]*)\}|\\eqref\{([^}]*)\}|\\ref\{([^}]*)\}|\\label\{[^}]*\}|\\(?:vspace|hspace|setlength)\*?\{[^{}]*\}(?:\{[^{}]*\})?|\\(?:begin|end)\{(?:itemize|enumerate)\}|\\IEEEPARstart\{([^}]*)\}\{([^}]*)\}|\\section\*?\{([^{}]*)\}|\\subsection\*?\{([^{}]*)\}|\\subsubsection\*?\{([^{}]*)\}|\\paragraph\*?\{([^{}]*)\}|\\textbf\{([^{}]*)\}|\\(?:textit|emph)\{([^{}]*)\}|\\texttt\{([^{}]*)\}|\\(?:noindent|centering|clearpage|newpage|smallskip|medskip|bigskip|FloatBarrier)\b|\\[%&_]|\\item\b|---|--|~/g;
+    const re = /\\(?:citep|citet|citeyearpar|cite)\{([^}]*)\}|\\eqref\{([^}]*)\}|\\(?:[Cc]?ref)\{([^}]*)\}|\\label\{[^}]*\}|\\(?:vspace|hspace|setlength)\*?\{[^{}]*\}(?:\{[^{}]*\})?|\\(?:begin|end)\{(?:itemize|enumerate|abstract|center|minipage)\}(?:\[[^\]]*\])?(?:\{[^}]*\})?|\\(?:noindent|centering|clearpage|newpage|smallskip|medskip|bigskip|FloatBarrier|begingroup|endgroup|par|scriptsize|footnotesize|small|tiny|normalsize|selectfont|linewidth|textwidth)\b|\\[%&_]|\\item\b|---|--|~/g;
     let last = 0;
     let m;
-    while ((m = re.exec(text)) !== null) {
-      if (m.index > last) parts.push(escHtml(text.slice(last, m.index)));
+    while ((m = re.exec(src)) !== null) {
+      if (m.index > last) parts.push(escHtml(src.slice(last, m.index)));
       if (m[1] !== undefined) {
         const keys = m[1].split(',').map((s) => s.trim()).filter(Boolean);
         const nums = keys.map((k) => app.citeIndex.get(k)).filter((n) => typeof n === 'number');
@@ -734,24 +923,9 @@
         const lbl = app.labelIndex.get(m[2]) || `(${m[2]})`;
         parts.push(`<span class="cite-pill" title="${escHtml(m[0])}">Eq. ${escHtml(lbl)}</span>`);
       } else if (m[3] !== undefined) {
-        const lbl = app.labelIndex.get(m[3]) || m[3];
-        parts.push(`<span class="cite-pill" title="${escHtml(m[0])}">${escHtml(lbl)}</span>`);
-      } else if (m[4] !== undefined) {
-        parts.push(escHtml(m[4] + (m[5] || '')));
-      } else if (m[6] !== undefined) {
-        parts.push(`<div class="tex-heading h-sec">${escHtml(m[6])}</div>`);
-      } else if (m[7] !== undefined) {
-        parts.push(`<div class="tex-heading h-sub">${escHtml(m[7])}</div>`);
-      } else if (m[8] !== undefined) {
-        parts.push(`<div class="tex-heading">${escHtml(m[8])}</div>`);
-      } else if (m[9] !== undefined) {
-        parts.push(`<strong>${escHtml(m[9])}</strong> `);
-      } else if (m[10] !== undefined) {
-        parts.push(`<strong>${escHtml(m[10])}</strong>`);
-      } else if (m[11] !== undefined) {
-        parts.push(`<em>${escHtml(m[11])}</em>`);
-      } else if (m[12] !== undefined) {
-        parts.push(`<code class="tex-code-inline">${escHtml(m[12])}</code>`);
+        const keys = m[3].split(',').map((s) => s.trim()).filter(Boolean);
+        const labels = keys.map((k) => app.labelIndex.get(k) || k.replace(/^(?:sec|ssec|fig|tab|eq|app):/i, ''));
+        parts.push(`<span class="cite-pill" title="${escHtml(m[0])}">${escHtml(labels.join(', '))}</span>`);
       } else if (/^\\[%&_]$/.test(m[0])) {
         parts.push(escHtml(m[0].slice(1)));
       } else if (m[0] === '\\item') {
@@ -767,18 +941,51 @@
       }
       last = re.lastIndex;
     }
-    if (last < text.length) parts.push(escHtml(text.slice(last)));
-    return parts.join('');
+    if (last < src.length) parts.push(escHtml(src.slice(last)));
+    let joined = decorateCellHtml(parts.join(''));
+    joined = joined.replace(/‹STASH_(\d+)›/g, (_, idx) => wrapMarkers[Number(idx)] || '');
+    return joined;
   }
 
   function formatFragment(text, isEn) {
     if (!app.cleanTex) return escHtml(text);
+    let pre = preprocessDisplayLatex(text);
+    // Protect figure/table/input/display-math environments before expanding inline balanced styling macros
+    const protectedBlocks = [];
+    const blockRe = /\\begin\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}[\s\S]*?\\end\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}|\\input\{[^}]+\}/g;
+    pre = pre.replace(blockRe, (m) => {
+      const idx = protectedBlocks.length;
+      protectedBlocks.push(m);
+      return `‹PBLK_${idx}›`;
+    });
+    // Expand inline/heading balanced macros BEFORE inline $...$ splitting so \textbf{$\Delta$ vs.} renders cleanly!
+    const styledStashes = [];
+    const stashStyled = (html) => {
+      const idx = styledStashes.length;
+      styledStashes.push(html);
+      return `‹STY_${idx}›`;
+    };
+    const renderInner = (inner) => formatFragment(inner, isEn);
+    pre = expandBalancedMacro(pre, 'section', 1, ([a]) => stashStyled(`<div class="tex-heading h-sec">${renderInner(a)}</div>`));
+    pre = expandBalancedMacro(pre, 'subsection', 1, ([a]) => stashStyled(`<div class="tex-heading h-sub">${renderInner(a)}</div>`));
+    pre = expandBalancedMacro(pre, 'subsubsection', 1, ([a]) => stashStyled(`<div class="tex-heading">${renderInner(a)}</div>`));
+    pre = expandBalancedMacro(pre, 'paragraph', 1, ([a]) => stashStyled(`<strong>${renderInner(a)}</strong> `));
+    pre = expandBalancedMacro(pre, 'textbf', 1, ([a]) => stashStyled(`<strong>${renderInner(a)}</strong>`));
+    pre = expandBalancedMacro(pre, 'textit', 1, ([a]) => stashStyled(`<em>${renderInner(a)}</em>`));
+    pre = expandBalancedMacro(pre, 'emph', 1, ([a]) => stashStyled(`<em>${renderInner(a)}</em>`));
+    pre = expandBalancedMacro(pre, 'underline', 1, ([a]) => stashStyled(`<u>${renderInner(a)}</u>`));
+    pre = expandBalancedMacro(pre, 'textsc', 1, ([a]) => stashStyled(`<span style="font-variant:small-caps">${renderInner(a)}</span>`));
+    pre = expandBalancedMacro(pre, 'texttt', 1, ([a]) => stashStyled(`<code class="tex-code-inline">${escHtml(a)}</code>`));
+    pre = expandBalancedMacro(pre, 'caption', 1, ([a]) => stashStyled(`<div class="tex-fig-cap">${renderInner(a)}</div>`));
+    pre = expandBalancedMacro(pre, 'IEEEPARstart', 2, ([a, b]) => a + b);
+    pre = pre.replace(/‹PBLK_(\d+)›/g, (_, idx) => protectedBlocks[Number(idx)] || '');
+
     const parts = [];
     const re = mathPattern();
     let last = 0;
     let m;
-    while ((m = re.exec(text)) !== null) {
-      if (m.index > last) parts.push(formatPlainFragment(text.slice(last, m.index), isEn));
+    while ((m = re.exec(pre)) !== null) {
+      if (m.index > last) parts.push(formatPlainFragment(pre.slice(last, m.index), isEn));
       const raw = m[0];
       if (/^\\begin\{figure\*?\}/.test(raw)) {
         parts.push(renderLatexFigureCard(raw, isEn));
@@ -825,8 +1032,8 @@
       }
       last = re.lastIndex;
     }
-    if (last < text.length) parts.push(formatPlainFragment(text.slice(last), isEn));
-    return parts.join('');
+    if (last < pre.length) parts.push(formatPlainFragment(pre.slice(last), isEn));
+    return parts.join('').replace(/‹STY_(\d+)›/g, (_, idx) => styledStashes[Number(idx)] || '');
   }
 
   function renderDiffViews(orig, rev, isEn) {
@@ -1100,8 +1307,10 @@
       if (st.zhNeedsEnSync) flags.push(`<span class="oi-sync-flag">译 · 待同步英文</span>`);
       if (linkedRebs.length) flags.push(`<span class="oi-link-flag">🔗 ${linkedRebs.length} 条审稿关联</span>`);
       const noteFlag = st.ownerNote.trim() ? `<div class="oi-note-flag">✎ ${escHtml(st.ownerNote.trim().slice(0, 42))}</div>` : '';
+      const shortTitle = (it.title || '').includes(' · ') ? it.title.split(' · ')[0] : (it.title || '');
+      const cleanShort = shortTitle.replace(/\$[^$]+\$/g, (m) => m.slice(1, -1)).replace(/\\,/g, ' ');
       return `
-        <button class="outline-item ${it.id === app.activeId ? 'is-selected' : ''}" data-id="${escHtml(it.id)}">
+        <button class="outline-item ${it.id === app.activeId ? 'is-selected' : ''}" data-id="${escHtml(it.id)}" title="${escHtml(it.code + ' · ' + it.title)}">
           <div class="oi-top">
             <span class="oi-code-group">
               <span class="oi-code">${escHtml(it.code)}</span>
@@ -1109,8 +1318,7 @@
             </span>
             <span class="status-pill ${pillCls}">${escHtml(pillLabel)}</span>
           </div>
-          <div class="oi-title">${escHtml(it.title)}</div>
-          <div class="oi-preview">${escHtml(preview.replace(/\s+/g, ' ').slice(0, 100))}</div>
+          <div class="oi-title">${escHtml(cleanShort)}</div>
           ${flags.length ? `<div class="oi-flags">${flags.join('')}</div>` : ''}
           ${noteFlag}
         </button>
@@ -1468,12 +1676,192 @@
     }
   }
 
+  function renderHubDirectoryTree() {
+    const tree = $('hub-dir-tree');
+    if (!tree) return;
+    const wsItems = app.workspaces?.items || [];
+    const realWs = wsItems.filter((w) => w.id !== 'demo-workspace');
+    const list = realWs.length ? realWs : wsItems;
+    const q = (app.hubDirSearch || '').trim().toLowerCase();
+    const kicker = $('hub-dir-kicker');
+    if (kicker) kicker.textContent = `UNIFIED DIRECTORY · ${list.length} PAPERS`;
+
+    const curItems = app.manuscript?.items || [];
+    const curSecs = app.manuscript?.sections || [];
+
+    tree.innerHTML = list.map((w, idx) => {
+      const shortName = (w.name || w.id).split('·')[0].trim();
+      const shortVenue = (w.venue || '').replace(/IEEE Transactions on Cybernetics/i, 'IEEE TCYB').replace(/ACL 2027 Main.*/i, 'ACL Main').replace(/IEEE ICME 2027.*/i, 'ICME 2027');
+      const isAct = Boolean(w.active);
+      let chapsHtml = '';
+      if (isAct && curSecs.length) {
+        const filteredSecs = curSecs.filter((s) => {
+          if (!q) return true;
+          return `${shortName} ${s.code} ${s.title} ${s.title_zh || ''}`.toLowerCase().includes(q);
+        });
+        chapsHtml = `<div class="hub-chap-list">${filteredSecs.map((s) => {
+          const firstItem = curItems.find((it) => it.section === s.id);
+          const isCur = app.activeSection === s.id || (firstItem && app.activeId === firstItem.id);
+          const label = s.title_zh || s.title;
+          return `
+            <div class="hub-chap-row ${isCur ? 'is-current' : ''}" data-hub-sec="${escHtml(s.id)}" data-hub-first="${escHtml(firstItem?.id || '')}">
+              <span class="hub-chap-main">
+                <span class="hub-chap-code">${escHtml(s.code)}</span>
+                <span class="hub-chap-name">${escHtml(label)}</span>
+              </span>
+              <button type="button" class="hub-chap-studio" data-hub-studio="${escHtml(firstItem?.id || '')}" title="进入单节精修">精修</button>
+            </div>
+          `;
+        }).join('')}</div>`;
+      } else if (q && !`${w.name} ${w.venue}`.toLowerCase().includes(q)) {
+        return '';
+      }
+      return `
+        <div class="hub-paper-group ${isAct ? 'is-active' : ''}">
+          <button type="button" class="hub-paper-head" data-hub-ws="${escHtml(w.id)}">
+            <span class="hub-paper-title"><span class="paper-tab-dot"></span><span>${String(idx + 1).padStart(2, '0')} · ${escHtml(shortName)}</span></span>
+            <span class="hub-paper-count">${w.approvedCount || 0}/${w.itemCount || 0}</span>
+          </button>
+          <div class="hub-paper-sub">${escHtml(shortVenue)}</div>
+          <div class="hub-paper-pills">
+            <button type="button" class="hub-paper-pill ${isAct && app.fullPaperMode ? 'is-on' : ''}" data-hub-open-full="${escHtml(w.id)}">全文三栏</button>
+            <button type="button" class="hub-paper-pill ${isAct && !app.fullPaperMode ? 'is-on' : ''}" data-hub-open-studio="${escHtml(w.id)}">精修台</button>
+            <button type="button" class="hub-paper-pill" data-hub-open-pdf="${escHtml(w.id)}">PDF ↗</button>
+          </div>
+          ${chapsHtml}
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderFullPaperCellPair(it, langKey) {
+    const isEn = langKey === 'en';
+    const st = getRevItemState(it.id);
+    const origText = isEn ? it.orig_en : getEffectiveOrigZh(it);
+    const aiText = isEn ? it.rev_en : it.rev_zh;
+    const finalText = isEn ? st.rev_en : st.rev_zh;
+
+    const cmpAi = (origText.trim() === aiText.trim() && finalText.trim() !== origText.trim()) ? finalText : aiText;
+    const dAi = renderDiffViews(origText, cmpAi, isEn);
+    const dFin = renderDiffViews(origText, finalText, isEn);
+    const enCls = isEn ? ' is-en' : '';
+    const langTag = app.fpLang === 'both' ? `<span class="fp-lang-label">${isEn ? 'English LaTeX' : '中文稿'}</span>` : '';
+
+    return `
+      <div class="fp-lang-row" data-fp-lang-row="${langKey}">
+        ${langTag}
+        <div class="fp-cols-grid">
+          <div class="fp-cell col-orig${enCls}">
+            <div class="fp-prose">${dAi.origHtml || formatFragment(origText, isEn)}</div>
+          </div>
+          <div class="fp-cell col-ai${enCls}">
+            <button type="button" class="fp-fill-btn" data-fp-fill="${escHtml(it.id)}" data-fp-fill-lang="${langKey}" title="将拟改内容填入右侧定稿">填入右栏</button>
+            <div class="fp-prose">${dAi.revHtml || formatFragment(aiText, isEn)}</div>
+          </div>
+          <div class="fp-cell col-final${enCls}" data-fp-edit-cell="${escHtml(it.id)}" data-fp-edit-lang="${langKey}" title="点击直接编辑本段最终定稿（失焦自动保存）">
+            <div class="fp-prose">${dFin.revHtml || formatFragment(finalText, isEn)}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderFullPaperReader() {
+    const body = $('fp-sections-body');
+    if (!body || !app.manuscript) return;
+    const ms = app.manuscript;
+    const items = ms.items || [];
+    const diffCount = items.filter((it) => it.hasProposal || hasEffectiveChange(it)).length;
+    $('fp-sheet-title').textContent = `${ms.brandName || 'Paper'} · ${ms.targetVenue || ''} 全文三栏`;
+    $('fp-sheet-sub').textContent = `${ms.paperTitle || ''} · 共 ${items.length} 节（${diffCount} 节含前后差异高亮 · 点击右栏任意段落原地编辑）`;
+
+    const shown = app.activeSection === 'all' ? items : items.filter((it) => it.section === app.activeSection);
+    body.innerHTML = shown.map((it) => {
+      const st = getRevItemState(it.id);
+      const shortTitle = (it.title || '').includes(' · ') ? it.title.split(' · ')[0] : (it.title || '');
+      const statusMeta = REV_STATUS_META[st.status] || REV_STATUS_META.unchanged;
+      const rows = app.fpLang === 'both'
+        ? renderFullPaperCellPair(it, 'zh') + renderFullPaperCellPair(it, 'en')
+        : renderFullPaperCellPair(it, app.fpLang);
+      return `
+        <section class="fp-sec-block" id="fp-sec-${escHtml(it.id)}" data-fp-section="${escHtml(it.section)}">
+          <div class="fp-sec-head">
+            <h2 class="fp-sec-title"><span class="fp-sec-code">${escHtml(it.code)}</span>${escHtml(shortTitle)}</h2>
+            <div class="fp-sec-actions">
+              <span class="status-pill ${statusMeta.cls}">${escHtml(statusMeta.label)}</span>
+              <button type="button" class="btn btn-sm btn-quiet" data-fp-approve="${escHtml(it.id)}">确认</button>
+              <button type="button" class="btn btn-sm btn-subtle" data-fp-to-studio="${escHtml(it.id)}">单节精修 →</button>
+            </div>
+          </div>
+          ${rows}
+        </section>
+      `;
+    }).join('');
+  }
+
+  function openFullPaperInlineEditor(cellEl) {
+    if (!cellEl || cellEl.classList.contains('is-editing')) return;
+    const iid = cellEl.dataset.fpEditCell;
+    const langKey = cellEl.dataset.fpEditLang;
+    const it = getRevItem(iid);
+    if (!it) return;
+    const st = getRevItemState(iid);
+    const curVal = langKey === 'en' ? st.rev_en : st.rev_zh;
+
+    cellEl.classList.add('is-editing');
+    cellEl.innerHTML = '';
+    const ta = document.createElement('textarea');
+    ta.className = 'fp-inline-ta';
+    ta.value = curVal;
+    cellEl.appendChild(ta);
+
+    const resize = () => { ta.style.height = 'auto'; ta.style.height = `${Math.max(140, ta.scrollHeight + 8)}px`; };
+    resize();
+    ta.focus();
+
+    let composing = false;
+    const saveVal = (val) => {
+      const latestSt = getRevItemState(iid);
+      if (langKey === 'en') {
+        const nextStatus = latestSt.status === 'unchanged' && val.trim() !== it.orig_en.trim() ? 'pending' : latestSt.status;
+        queueRevSave(iid, { rev_en: val, zhNeedsEnSync: false, enSyncedAt: nowIso(), status: nextStatus });
+      } else {
+        const origZh = getEffectiveOrigZh(it);
+        const matchesAi = val.trim() === it.rev_zh.trim();
+        const matchesOrig = val.trim() === origZh.trim();
+        const needsSync = !matchesAi && !(matchesOrig && latestSt.rev_en.trim() === it.orig_en.trim());
+        const nextStatus = matchesOrig && latestSt.rev_en.trim() === it.orig_en.trim() ? 'unchanged' : (latestSt.status === 'unchanged' ? 'pending' : latestSt.status);
+        queueRevSave(iid, { rev_zh: val, zhNeedsEnSync: needsSync, zhEditedAt: nowIso(), status: nextStatus });
+      }
+      renderRevStats();
+    };
+    ta.addEventListener('compositionstart', () => { composing = true; });
+    ta.addEventListener('compositionend', () => { composing = false; saveVal(ta.value); resize(); });
+    ta.addEventListener('input', () => { resize(); if (!composing) saveVal(ta.value); });
+    const closeEditor = () => {
+      saveVal(ta.value);
+      cellEl.classList.remove('is-editing');
+      const isEn = langKey === 'en';
+      const origText = isEn ? it.orig_en : getEffectiveOrigZh(it);
+      const dFin = renderDiffViews(origText, ta.value, isEn);
+      cellEl.innerHTML = `<div class="fp-prose">${dFin.revHtml || formatFragment(ta.value, isEn)}</div>`;
+    };
+    ta.addEventListener('blur', closeEditor);
+    ta.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ta.blur(); } });
+  }
+
   function renderRevisionAll() {
+    applyShellState();
     renderRevStats();
     renderWorkflowStage();
     renderRevSections();
-    renderRevOutline();
-    renderRevInspector();
+    renderHubDirectoryTree();
+    if (app.fullPaperMode) {
+      renderFullPaperReader();
+    } else {
+      renderRevOutline();
+      renderRevInspector();
+    }
   }
 
   function flashFinalPane(langKey) {
@@ -3119,10 +3507,162 @@
       }
     });
 
+    // Topbar Paper Tabs + Full-Paper / Studio Switch + Unified Directory Tree Events
+    const setFullPaperMode = (flag, jumpItemId = '') => {
+      app.fullPaperMode = Boolean(flag);
+      savePref('pw:fullPaperMode', app.fullPaperMode ? '1' : '0');
+      if (jumpItemId) app.activeId = jumpItemId;
+      if (app.mode !== 'revision') setAppMode('revision');
+      else renderRevisionAll();
+      if (app.fullPaperMode && jumpItemId) {
+        setTimeout(() => $(`fp-sec-${jumpItemId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30);
+      }
+    };
+
+    $('topbar-paper-tabs').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-top-ws]');
+      if (b && b.dataset.topWs !== app.workspaces?.activeId) switchWorkspaceById(b.dataset.topWs);
+    });
+    $('top-read-seg').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-read-mode]');
+      if (b) setFullPaperMode(b.dataset.readMode === 'full');
+    });
+    $('fp-view-seg').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-fp-view]');
+      if (b) setFullPaperMode(b.dataset.fpView === 'full');
+    });
+    $('fp-col-seg').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-fp-col]');
+      if (!b) return;
+      app.fpColMode = b.dataset.fpCol;
+      savePref('pw:fpColMode', app.fpColMode);
+      applyShellState();
+    });
+    $('fp-lang-seg').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-fp-lang]');
+      if (!b) return;
+      app.fpLang = b.dataset.fpLang;
+      savePref('pw:fpLang', app.fpLang);
+      applyShellState();
+      renderFullPaperReader();
+    });
+    $('fp-tog-clean-tex').addEventListener('click', () => {
+      app.cleanTex = !app.cleanTex;
+      $('tog-clean-tex').setAttribute('aria-pressed', String(app.cleanTex));
+      applyShellState();
+      if (app.fullPaperMode) renderFullPaperReader();
+      else renderRevInspector();
+    });
+
+    $('hub-dir-search').addEventListener('input', (e) => {
+      app.hubDirSearch = e.target.value;
+      renderHubDirectoryTree();
+    });
+    $('hub-dir-tree').addEventListener('click', async (e) => {
+      const studioJump = e.target.closest('[data-hub-studio]');
+      if (studioJump) {
+        e.stopPropagation();
+        app.activeSection = 'all';
+        setFullPaperMode(false, studioJump.dataset.hubStudio);
+        return;
+      }
+      const openFull = e.target.closest('[data-hub-open-full]');
+      if (openFull) {
+        if (openFull.dataset.hubOpenFull !== app.workspaces?.activeId) await switchWorkspaceById(openFull.dataset.hubOpenFull);
+        setFullPaperMode(true);
+        return;
+      }
+      const openStudio = e.target.closest('[data-hub-open-studio]');
+      if (openStudio) {
+        if (openStudio.dataset.hubOpenStudio !== app.workspaces?.activeId) await switchWorkspaceById(openStudio.dataset.hubOpenStudio);
+        setFullPaperMode(false);
+        return;
+      }
+      const openPdf = e.target.closest('[data-hub-open-pdf]');
+      if (openPdf) {
+        if (openPdf.dataset.hubOpenPdf !== app.workspaces?.activeId) await switchWorkspaceById(openPdf.dataset.hubOpenPdf);
+        openPdfModal();
+        return;
+      }
+      const chapRow = e.target.closest('[data-hub-sec]');
+      if (chapRow) {
+        const secId = chapRow.dataset.hubSec;
+        const firstId = chapRow.dataset.hubFirst;
+        if (app.fullPaperMode) {
+          if (app.activeSection !== 'all') { app.activeSection = 'all'; renderFullPaperReader(); }
+          const target = $(`fp-sec-${firstId}`) || document.querySelector(`[data-fp-section="${CSS.escape(secId)}"]`);
+          if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          if (firstId) app.activeId = firstId;
+          renderHubDirectoryTree();
+        } else {
+          app.activeSection = secId;
+          if (firstId) app.activeId = firstId;
+          renderRevisionAll();
+        }
+        return;
+      }
+      const wsHead = e.target.closest('[data-hub-ws]');
+      if (wsHead && wsHead.dataset.hubWs !== app.workspaces?.activeId) {
+        switchWorkspaceById(wsHead.dataset.hubWs);
+      }
+    });
+
+    $('fp-sections-body').addEventListener('click', (e) => {
+      const zoomImg = e.target.closest('img[data-zoom-src]');
+      if (zoomImg) {
+        const lb = document.createElement('div');
+        lb.className = 'tex-lightbox';
+        lb.innerHTML = `<img src="${escHtml(zoomImg.dataset.zoomSrc)}" alt="">`;
+        lb.addEventListener('click', () => lb.remove());
+        document.body.appendChild(lb);
+        return;
+      }
+      const expBtn = e.target.closest('[data-expand-table]');
+      if (expBtn) {
+        const wrap = expBtn.closest('.tex-table-wrap');
+        if (wrap) {
+          const next = !wrap.classList.contains('is-expanded');
+          wrap.classList.toggle('is-expanded', next);
+          expBtn.textContent = next ? '收起表格 ✕' : '放大查看表格';
+        }
+        return;
+      }
+      const fillBtn = e.target.closest('[data-fp-fill]');
+      if (fillBtn) {
+        const iid = fillBtn.dataset.fpFill;
+        const lk = fillBtn.dataset.fpFillLang;
+        const it = getRevItem(iid);
+        if (!it) return;
+        const val = lk === 'en' ? it.rev_en : it.rev_zh;
+        queueRevSave(iid, lk === 'en' ? { rev_en: val, zhNeedsEnSync: false } : { rev_zh: val });
+        renderFullPaperReader();
+        showToast(`已将 ${it.code} 拟改填入右栏定稿 ✓`);
+        return;
+      }
+      const appBtn = e.target.closest('[data-fp-approve]');
+      if (appBtn) {
+        queueRevSave(appBtn.dataset.fpApprove, { status: 'approved' });
+        renderRevisionAll();
+        showToast('已标为确认修改 ✓');
+        return;
+      }
+      const toStudio = e.target.closest('[data-fp-to-studio]');
+      if (toStudio) {
+        app.activeSection = 'all';
+        setFullPaperMode(false, toStudio.dataset.fpToStudio);
+        return;
+      }
+      const editCell = e.target.closest('[data-fp-edit-cell]');
+      if (editCell && !e.target.closest('button, a, img')) {
+        openFullPaperInlineEditor(editCell);
+      }
+    });
+
     // Revision Studio Navigation & Three-Pane Controls
     $('section-nav').addEventListener('click', (e) => {
       const btn = e.target.closest('.sec-tab'); if (!btn) return;
       app.activeSection = btn.dataset.sec; renderRevisionAll();
+      if (app.fullPaperMode) $('fullpaper-reader').scrollTop = 0;
     });
     $('outline-list').addEventListener('click', (e) => {
       const btn = e.target.closest('.outline-item'); if (!btn) return;
@@ -3594,7 +4134,12 @@
       if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (app.mode === 'revision') {
-        if (e.key === '\\') { e.preventDefault(); $('btn-topbar-rail').click(); }
+        if (e.key === '1' || e.key === '2' || e.key === '3') {
+          const list = (app.workspaces?.items || []).filter((w) => w.id !== 'demo-workspace');
+          const target = list[Number(e.key) - 1];
+          if (target && target.id !== app.workspaces?.activeId) { e.preventDefault(); switchWorkspaceById(target.id); }
+        }
+        else if (e.key === '\\') { e.preventDefault(); $('btn-topbar-rail').click(); }
         else if (e.key === '[') { e.preventDefault(); $('btn-toggle-sidebar').click(); }
         else if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); stepRev(1); }
         else if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); stepRev(-1); }
