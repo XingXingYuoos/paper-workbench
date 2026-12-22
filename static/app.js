@@ -25,6 +25,12 @@
   const REB_ISSUE_SECTIONS = new Set(['W', 'Q', 'F', 'A', 'M']);
   const REB_STATUS_LABEL = { todo: '未开始', writing: '写作中', done: '已完成' };
 
+  const ICON_LOCK_CLOSED = '<svg class="icon icon-xs" viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="9" width="11" height="7.5" rx="2"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg>';
+  const ICON_LOCK_OPEN = '<svg class="icon icon-xs" viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="9" width="11" height="7.5" rx="2"/><path d="M7 9V6.5a3 3 0 0 1 5.7-1.2"/></svg>';
+  const ICON_EDIT = '<svg class="icon icon-xs" viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 3.5a2.1 2.1 0 0 1 3 3L7 16l-3.5 1 1-3.5Z"/></svg>';
+  const ICON_CHECK = '<svg class="icon icon-xs" viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 10.5 8.2 14.2 15.8 6.4"/></svg>';
+  const ICON_LINK = '<svg class="icon icon-xs" viewBox="0 0 20 20" aria-hidden="true"><path d="M8.5 11.5 11.5 8.5M7 13l-1.5 1.5a2.8 2.8 0 0 1-4-4L3 9m10-2 1.5-1.5a2.8 2.8 0 0 1 4 4L17 11"/></svg>';
+
   function readPref(key, fallback) {
     try {
       const v = localStorage.getItem(key);
@@ -52,9 +58,13 @@
     activeSection: 'all',
     activeId: '',
     revFilter: 'all',
-    fullPaperMode: readPref('pw:fullPaperMode', '1') !== '0', // true = 18091 full-paper continuous sheet | false = single-section studio
+    fullPaperMode: readPref('pw:fullPaperMode', '1') !== '0', // true = continuous sheet | false = single-section studio
+    fpSubMode: readPref('pw:fpSubMode', 'tri') === 'translate' ? 'translate' : 'tri', // tri | translate
+    fpTransFilter: 'all', // all | pending | locked
     fpColMode: readPref('pw:fpColMode', 'tri'), // orig | ai | final | tri
-    fpLang: readPref('pw:fpLang', 'zh'), // zh | en | both
+    fpLang: readPref('pw:fpLang', 'zh') === 'en' ? 'en' : 'zh', // zh | en
+    fpScrollObserver: null,
+    fpTransDiffMap: {}, // itemId -> boolean (show diff vs orig_en in translate view)
     hubDirSearch: '',
     revLang: readPref('pw:revLang', 'both'),
     revView: readPref('pw:revView', 'tri'), // tri | inline | side | stacked
@@ -217,9 +227,11 @@
     }
 
     const isFp = app.mode === 'revision' && app.fullPaperMode;
+    const isTrans = isFp && app.fpSubMode === 'translate';
     $('app-shell').classList.toggle('is-fullpaper-mode', isFp);
     $('fullpaper-reader').hidden = !isFp;
     $('workspace').hidden = isFp;
+
     const showStageBar = !isFp || app.stageBarOpen;
     $('stage-bar').hidden = !showStageBar;
     const stBtn = $('btn-toggle-stage-bar');
@@ -227,13 +239,28 @@
       stBtn.hidden = !isFp;
       stBtn.setAttribute('aria-pressed', String(app.stageBarOpen));
     }
-    updateSegment($('top-read-seg'), 'readMode', app.fullPaperMode ? 'full' : 'studio');
+
+    // Unified topbar 4-way mode pill
+    const activeReadMode = app.mode === 'rebuttal'
+      ? 'rebuttal'
+      : (!app.fullPaperMode ? 'studio' : (app.fpSubMode === 'translate' ? 'translate' : 'full'));
+    updateSegment($('top-read-seg'), 'readMode', activeReadMode);
     updateSegment($('fp-view-seg'), 'fpView', app.fullPaperMode ? 'full' : 'studio');
     updateSegment($('fp-col-seg'), 'fpCol', app.fpColMode);
     updateSegment($('fp-lang-seg'), 'fpLang', app.fpLang);
+    updateSegment($('fp-trans-filter-seg'), 'transFilter', app.fpTransFilter);
     $('fp-tog-clean-tex').setAttribute('aria-pressed', String(app.cleanTex));
-    $('fp-sheet').dataset.cols = app.fpColMode;
+
+    $('fp-tri-controls').hidden = !isFp || isTrans;
+    $('fp-trans-controls').hidden = !isTrans;
+    $('fp-shared-controls').hidden = !isFp;
+    $('studio-overall-progress').hidden = isFp;
+
+    $('fp-cols-head').hidden = isTrans;
+    $('fp-trans-cols-head').hidden = !isTrans;
+    $('fp-sheet').dataset.cols = isTrans ? 'tri' : app.fpColMode;
     $('fp-sheet').dataset.lang = app.fpLang;
+    $('fp-sheet').dataset.fpMode = isTrans ? 'translate' : 'tri';
 
     const wsEl = $('workspace');
     wsEl.classList.toggle('sidebar-collapsed', app.sidebarCollapsed);
@@ -265,6 +292,7 @@
     for (const btn of $('mode-switcher').querySelectorAll('[data-app-mode]')) {
       btn.setAttribute('aria-selected', String(btn.dataset.appMode === mode));
     }
+    applyShellState();
     if (mode === 'revision') renderRevisionAll();
     else renderRebuttalAll();
     savePref('pw:lastMode', mode);
@@ -278,8 +306,8 @@
     document.title = `${brand} · Paper Workbench`;
     $('brand-mark').textContent = mark;
     $('rail-ws-name').textContent = brand;
-    $('rail-ws-sub').textContent = app.workspaces?.singleMode ? '单工作区模式' : `${(app.workspaces?.items || []).length} 个工作区 · 切换 ▾`;
-    $('brand-name').textContent = '论文修改总台';
+    $('rail-ws-sub').textContent = app.workspaces?.singleMode ? '单工作区模式' : `${(app.workspaces?.items || []).length} 个工作区`;
+    $('brand-name').textContent = '工作区';
     $('brand-venue').textContent = venue;
 
     // Render topbar instant paper tabs (18091 style)
@@ -418,7 +446,7 @@
     return out;
   }
 
-  function preprocessDisplayLatex(raw) {
+  function preprocessDisplayLatex(raw, trimEdges = true) {
     let s = String(raw || '');
     // Unwrap \IfFileExists{file}{true}{false} -> true
     s = expandBalancedMacro(s, 'IfFileExists', 3, ([_f, yes]) => yes);
@@ -459,7 +487,7 @@
     s = s.replace(/[ \t]+\n/g, '\n');
     s = s.replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
     s = s.replace(/\n+(?=[ \t]*\\item\b)/g, '\n');
-    return s.trim();
+    return trimEdges ? s.trim() : s;
   }
 
   function compressCitationNums(nums) {
@@ -1008,7 +1036,7 @@
 
   function formatFragment(text, isEn) {
     if (!app.cleanTex) return escHtml(text);
-    let pre = preprocessDisplayLatex(text);
+    let pre = preprocessDisplayLatex(text, false);
     // Protect figure/table/input/display-math environments before expanding inline balanced styling macros
     const protectedBlocks = [];
     const blockRe = /\\begin\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}[\s\S]*?\\end\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}|\\input\{[^}]+\}/g;
@@ -1232,6 +1260,8 @@
       orig_zh: rec.orig_zh || '',
       rev_zh: rec.rev_zh !== undefined ? rec.rev_zh : (it?.rev_zh || ''),
       rev_en: rec.rev_en !== undefined ? rec.rev_en : (it?.rev_en || ''),
+      zhLocked: Boolean(rec.zhLocked),
+      zhLockedAt: rec.zhLockedAt || '',
       zhNeedsEnSync: Boolean(rec.zhNeedsEnSync),
       zhEditedAt: rec.zhEditedAt || '',
       enSyncedAt: rec.enSyncedAt || '',
@@ -1239,6 +1269,81 @@
       pushedEn: rec.pushedEn || '',
       pushedAt: rec.pushedAt || '',
     };
+  }
+
+  function checkLatexIntegrity(origEn, revEn) {
+    const extract = (txt, re) => {
+      const out = [];
+      const seen = new Set();
+      let m;
+      re.lastIndex = 0;
+      while ((m = re.exec(txt || '')) !== null) {
+        for (const p of (m[1] || '').split(',')) {
+          const k = p.trim();
+          if (k && !seen.has(k)) { seen.add(k); out.push(k); }
+        }
+      }
+      return out;
+    };
+    const origCites = extract(origEn, /\\(?:citep|citet|citeyearpar|cite)\{([^}]*)\}/g);
+    const revCites = new Set(extract(revEn, /\\(?:citep|citet|citeyearpar|cite)\{([^}]*)\}/g));
+    const missingCites = origCites.filter((k) => !revCites.has(k));
+
+    const origLabels = extract(origEn, /\\label\{([^}]*)\}/g);
+    const revLabels = new Set(extract(revEn, /\\label\{([^}]*)\}/g));
+    const missingLabels = origLabels.filter((k) => !revLabels.has(k));
+
+    const origRefs = extract(origEn, /\\(?:eqref|[Cc]?ref)\{([^}]*)\}/g);
+    const revRefs = new Set(extract(revEn, /\\(?:eqref|[Cc]?ref)\{([^}]*)\}/g));
+    const missingRefs = origRefs.filter((k) => !revRefs.has(k));
+
+    const origInputs = extract(origEn, /\\input\{([^}]*)\}/g);
+    const revInputs = new Set(extract(revEn, /\\input\{([^}]*)\}/g));
+    const missingInputs = origInputs.filter((k) => !revInputs.has(k));
+
+    const figOrig = ((origEn || '').match(/\\begin\{figure\*?\}/g) || []).length;
+    const figRev = ((revEn || '').match(/\\begin\{figure\*?\}/g) || []).length;
+    const tabOrig = ((origEn || '').match(/\\begin\{table\*?\}/g) || []).length;
+    const tabRev = ((revEn || '').match(/\\begin\{table\*?\}/g) || []).length;
+
+    const issues = [];
+    if (missingCites.length) issues.push(`缺 ${missingCites.length} 个引用 (${missingCites.slice(0, 3).join(', ')})`);
+    if (missingLabels.length) issues.push(`缺 ${missingLabels.length} 个标签 (${missingLabels.slice(0, 2).join(', ')})`);
+    if (missingRefs.length) issues.push(`缺 ${missingRefs.length} 个交叉引用`);
+    if (missingInputs.length) issues.push(`缺 ${missingInputs.length} 个表格引入`);
+    if (figRev < figOrig) issues.push(`插图少 ${figOrig - figRev} 个`);
+    if (tabRev < tabOrig) issues.push(`表格少 ${tabOrig - tabRev} 个`);
+
+    return {
+      ok: issues.length === 0,
+      issueCount: missingCites.length + missingLabels.length + missingRefs.length + missingInputs.length + Math.max(0, figOrig - figRev) + Math.max(0, tabOrig - tabRev),
+      summary: issues.length ? issues.join(' · ') : '引用、标签与图表锚点完整',
+      hasAnchors: (origCites.length + origLabels.length + origRefs.length + origInputs.length + figOrig + tabOrig) > 0,
+    };
+  }
+
+  async function toggleSectionZhLock(itemId, nextLocked) {
+    await flushRevSave();
+    const it = getRevItem(itemId);
+    if (!it) return;
+    try {
+      const res = await fetch('/api/revision/lock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ itemId, locked: Boolean(nextLocked) }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '更新锁定状态失败');
+      app.revState = data.revisionState;
+      if (data.bridge) app.bridge = data.bridge;
+      const scroller = $('fullpaper-reader');
+      const savedTop = scroller ? scroller.scrollTop : 0;
+      renderRevisionAll();
+      if (scroller && app.fullPaperMode) scroller.scrollTop = savedTop;
+      showToast(nextLocked ? `已锁定 ${it.code} 中文定稿，整体变暗并禁止修改` : `已解锁 ${it.code} 中文定稿，可继续编辑`);
+    } catch (err) {
+      showToast(`锁定操作失败：${err.message}`, 3600);
+    }
   }
 
   function getEffectiveOrigZh(item) {
@@ -1335,11 +1440,19 @@
     const pushed = items.filter((it) => getRevItemState(it.id).status === 'pushed');
     const readyToPush = items.filter(isPushCandidate);
     const needSync = items.filter((it) => getRevItemState(it.id).zhNeedsEnSync);
+    const lockedCount = items.filter((it) => getRevItemState(it.id).zhLocked).length;
 
     $('stat-approved').textContent = String(approvedOrPushed.length);
     $('stat-proposed').textContent = String(proposed.length);
+    $('stat-locked').textContent = String(lockedCount);
     $('stat-pushed').textContent = String(pushed.length);
     $('progress-fill').style.width = `${proposed.length ? Math.round((approvedOrPushed.length / proposed.length) * 100) : 0}%`;
+
+    const lockPill = $('fp-lock-progress');
+    if (lockPill) {
+      lockPill.textContent = `已锁 ${lockedCount}/${items.length}`;
+      lockPill.classList.toggle('is-all-locked', items.length > 0 && lockedCount === items.length);
+    }
 
     const railBadge = $('rail-rev-badge');
     railBadge.hidden = pendingCount === 0;
@@ -1348,6 +1461,7 @@
     $('btn-zh-sync-list').hidden = needSync.length === 0;
     $('zh-sync-badge').textContent = String(needSync.length);
     $('push-count-badge').textContent = String(readyToPush.length);
+    $('btn-push').classList.toggle('has-ready', readyToPush.length > 0);
     $('rev-fresh-callout').hidden = proposed.length > 0 || app.freshDismissed;
   }
 
@@ -1394,13 +1508,14 @@
       const preview = app.revLang === 'en' ? st.rev_en : st.rev_zh;
       const linkedRebs = app.bridge?.byRevision?.[it.id] || [];
       const flags = [];
-      if (st.zhNeedsEnSync) flags.push(`<span class="oi-sync-flag">译 · 待同步英文</span>`);
-      if (linkedRebs.length) flags.push(`<span class="oi-link-flag">🔗 ${linkedRebs.length} 条审稿关联</span>`);
-      const noteFlag = st.ownerNote.trim() ? `<div class="oi-note-flag">✎ ${escHtml(st.ownerNote.trim().slice(0, 42))}</div>` : '';
+      if (st.zhLocked) flags.push(`<span class="locked-state-pill">${ICON_LOCK_CLOSED} 已锁中文</span>`);
+      if (st.zhNeedsEnSync) flags.push(`<span class="oi-sync-flag">待译英文</span>`);
+      if (linkedRebs.length) flags.push(`<span class="oi-link-flag">${ICON_LINK} ${linkedRebs.length} 条审稿关联</span>`);
+      const noteFlag = st.ownerNote.trim() ? `<div class="oi-note-flag">${escHtml(st.ownerNote.trim().slice(0, 42))}</div>` : '';
       const shortTitle = (it.title || '').includes(' · ') ? it.title.split(' · ')[0] : (it.title || '');
       const cleanShort = shortTitle.replace(/\$[^$]+\$/g, (m) => m.slice(1, -1)).replace(/\\,/g, ' ');
       return `
-        <button class="outline-item ${it.id === app.activeId ? 'is-selected' : ''}" data-id="${escHtml(it.id)}" title="${escHtml(it.code + ' · ' + it.title)}">
+        <button class="outline-item ${it.id === app.activeId ? 'is-selected' : ''} ${st.zhLocked ? 'is-locked-item' : ''}" data-id="${escHtml(it.id)}" title="${escHtml(it.code + ' · ' + it.title)}">
           <div class="oi-top">
             <span class="oi-code-group">
               <span class="oi-code">${escHtml(it.code)}</span>
@@ -1438,25 +1553,34 @@
 
     $(`${langKey}-final-count`).textContent = countTextUnits(finalText, isEn);
     $(`btn-${langKey}-undo`).hidden = !hasUndo(langKey, it.id);
-    updateSegment($(`${langKey}-final-mode`), 'fmode', mode);
+    const isZhLocked = !isEn && st.zhLocked;
+    const effectiveMode = isZhLocked && mode === 'edit' ? 'preview' : mode;
+    if (isZhLocked && mode === 'edit') app.finalMode.zh = 'preview';
+    updateSegment($(`${langKey}-final-mode`), 'fmode', effectiveMode);
+    if (!isEn) {
+      const editBtn = $('zh-final-mode')?.querySelector('[data-fmode="edit"]');
+      if (editBtn) editBtn.disabled = isZhLocked;
+    }
 
     const ta = $(`${langKey}-inline-editor`);
     const diffEl = $(`${langKey}-final-diff`);
+    ta.readOnly = isZhLocked;
+    ta.disabled = isZhLocked;
     if (isEn) {
       ta.classList.toggle('raw-tex-area', !app.cleanTex);
       diffEl.classList.toggle('raw-tex', !app.cleanTex);
     }
 
-    if (mode === 'edit') {
+    if (effectiveMode === 'edit') {
       ta.hidden = false;
       diffEl.hidden = true;
       diffEl.classList.remove('is-clickable-preview');
       autoResizePaneTextarea(ta);
-    } else if (mode === 'preview') {
+    } else if (effectiveMode === 'preview') {
       ta.hidden = true;
       diffEl.hidden = false;
-      diffEl.classList.add('is-clickable-preview');
-      diffEl.title = '蓝色标出相对原稿新增或修改的内容；双击文字可立即编辑';
+      diffEl.classList.toggle('is-clickable-preview', !isZhLocked);
+      diffEl.title = isZhLocked ? '当前章节中文已锁定，点击右上角「解锁中文」后可编辑' : '蓝色标出相对原稿新增或修改的内容；双击文字可立即编辑';
       const baseSnap = app.revState?.baselineSnapshot?.items?.[it.id];
       let refBase = origText;
       let refName = '原稿';
@@ -1465,11 +1589,14 @@
         if (snapTxt.trim() !== finalText.trim()) { refBase = snapTxt; refName = '锁定初版'; }
       }
       const d = renderDiffViews(refBase, finalText, isEn);
+      const editHintHtml = isZhLocked
+        ? `<span class="locked-state-pill">${ICON_LOCK_CLOSED} 已锁定</span>`
+        : `<span class="preview-edit-hint" data-switch-edit="${langKey}">双击或点此编辑</span>`;
       if (d.identical) {
         diffEl.innerHTML = `
           <div class="final-diff-meta">
             <span>与${refName}一致</span>
-            <span class="preview-edit-hint" data-switch-edit="${langKey}">双击或点此编辑 ✎</span>
+            ${editHintHtml}
           </div>
           <div class="final-diff-body">${formatFragment(finalText, isEn)}</div>
         `;
@@ -1480,7 +1607,7 @@
             <span class="stat-red">删改 ${d.delChars}</span>
             <span>·</span>
             <span class="stat-bold">标蓝 ${d.addChars}</span>
-            <span class="preview-edit-hint" data-switch-edit="${langKey}">双击编辑 ✎</span>
+            ${editHintHtml}
           </div>
           <div class="final-diff-body">${d.revHtml}</div>
         `;
@@ -1515,6 +1642,22 @@
     if (!isEn) {
       $('zh-sync-pill').hidden = !st.zhNeedsEnSync;
       $('btn-mark-en-synced').hidden = !st.zhNeedsEnSync;
+      $('zh-locked-pill').hidden = !st.zhLocked;
+      $('zh-studio').classList.toggle('is-zh-locked', st.zhLocked);
+      const lockBtn = $('btn-studio-zh-lock');
+      if (lockBtn) {
+        lockBtn.setAttribute('aria-pressed', String(st.zhLocked));
+        $('studio-zh-lock-label').textContent = st.zhLocked ? '解锁中文' : '锁定中文';
+      }
+    } else {
+      const integ = checkLatexIntegrity(it.orig_en, st.rev_en);
+      const pill = $('en-integrity-pill');
+      if (pill) {
+        pill.hidden = !integ.hasAnchors && integ.ok;
+        pill.className = `integrity-pill ${integ.ok ? 'ok' : 'warn'}`;
+        pill.textContent = integ.ok ? '引文与锚点完整' : `缺 ${integ.issueCount} 处锚点`;
+        pill.title = integ.summary;
+      }
     }
   }
 
@@ -1546,12 +1689,12 @@
     }
 
     if (app.revView === 'inline') {
-      $(`${langKey}-ai-pane-name`).textContent = '①+② 行内对照（原稿 / 拟改）';
+      $(`${langKey}-ai-pane-name`).textContent = '行内对照（原稿 / 拟改）';
       $(`${langKey}-ai-pane-sub`).textContent = '红删 / 蓝增';
       aiEl.innerHTML = buildParagraphBlocksHtml(d.ops, 'inline', isEn, langKey);
     } else {
-      $(`${langKey}-ai-pane-name`).textContent = '② AI 拟改';
-      $(`${langKey}-ai-pane-sub`).textContent = '新改处标蓝';
+      $(`${langKey}-ai-pane-name`).textContent = '拟改参考';
+      $(`${langKey}-ai-pane-sub`).textContent = '新增标蓝';
       origEl.innerHTML = buildParagraphBlocksHtml(d.ops, 'orig', isEn, langKey);
       aiEl.innerHTML = buildParagraphBlocksHtml(d.ops, 'ai', isEn, langKey);
     }
@@ -1774,7 +1917,7 @@
     const list = realWs.length ? realWs : wsItems;
     const q = (app.hubDirSearch || '').trim().toLowerCase();
     const kicker = $('hub-dir-kicker');
-    if (kicker) kicker.textContent = `UNIFIED DIRECTORY · ${list.length} PAPERS`;
+    if (kicker) kicker.textContent = `论文目录 · ${list.length} 篇`;
 
     const curItems = app.manuscript?.items || [];
     const curSecs = app.manuscript?.sections || [];
@@ -1790,14 +1933,17 @@
           return `${shortName} ${s.code} ${s.title} ${s.title_zh || ''}`.toLowerCase().includes(q);
         });
         chapsHtml = `<div class="hub-chap-list">${filteredSecs.map((s) => {
-          const firstItem = curItems.find((it) => it.section === s.id);
+          const secItems = curItems.filter((it) => it.section === s.id);
+          const firstItem = secItems[0];
+          const allLocked = secItems.length > 0 && secItems.every((it) => getRevItemState(it.id).zhLocked);
           const isCur = app.activeSection === s.id || (firstItem && app.activeId === firstItem.id);
           const label = s.title_zh || s.title;
           return `
-            <div class="hub-chap-row ${isCur ? 'is-current' : ''}" data-hub-sec="${escHtml(s.id)}" data-hub-first="${escHtml(firstItem?.id || '')}">
+            <div class="hub-chap-row ${isCur ? 'is-current' : ''} ${allLocked ? 'is-locked-chap' : ''}" data-hub-sec="${escHtml(s.id)}" data-hub-first="${escHtml(firstItem?.id || '')}">
               <span class="hub-chap-main">
                 <span class="hub-chap-code">${escHtml(s.code)}</span>
                 <span class="hub-chap-name">${escHtml(label)}</span>
+                ${allLocked ? `<span class="hub-chap-lock-ico" title="本章中文已全部锁定">${ICON_LOCK_CLOSED}</span>` : ''}
               </span>
               <button type="button" class="hub-chap-studio" data-hub-studio="${escHtml(firstItem?.id || '')}" title="进入单节精修">精修</button>
             </div>
@@ -1814,9 +1960,10 @@
           </button>
           <div class="hub-paper-sub">${escHtml(shortVenue)}</div>
           <div class="hub-paper-pills">
-            <button type="button" class="hub-paper-pill ${isAct && app.fullPaperMode ? 'is-on' : ''}" data-hub-open-full="${escHtml(w.id)}">全文三栏</button>
-            <button type="button" class="hub-paper-pill ${isAct && !app.fullPaperMode ? 'is-on' : ''}" data-hub-open-studio="${escHtml(w.id)}">精修台</button>
-            <button type="button" class="hub-paper-pill" data-hub-open-pdf="${escHtml(w.id)}">PDF ↗</button>
+            <button type="button" class="hub-paper-pill ${isAct && app.fullPaperMode && app.fpSubMode === 'tri' ? 'is-on' : ''}" data-hub-open-full="${escHtml(w.id)}">全文</button>
+            <button type="button" class="hub-paper-pill ${isAct && app.fullPaperMode && app.fpSubMode === 'translate' ? 'is-on' : ''}" data-hub-open-trans="${escHtml(w.id)}">翻译</button>
+            <button type="button" class="hub-paper-pill ${isAct && !app.fullPaperMode ? 'is-on' : ''}" data-hub-open-studio="${escHtml(w.id)}">单节</button>
+            <button type="button" class="hub-paper-pill" data-hub-open-pdf="${escHtml(w.id)}">PDF</button>
           </div>
           ${chapsHtml}
         </div>
@@ -1827,6 +1974,7 @@
   function renderFullPaperCellPair(it, langKey) {
     const isEn = langKey === 'en';
     const st = getRevItemState(it.id);
+    const isLocked = !isEn && st.zhLocked;
     const origText = isEn ? it.orig_en : getEffectiveOrigZh(it);
     const aiText = isEn ? it.rev_en : it.rev_zh;
     const finalText = isEn ? st.rev_en : st.rev_zh;
@@ -1835,25 +1983,99 @@
     const dAi = renderDiffViews(origText, cmpAi, isEn);
     const dFin = renderDiffViews(origText, finalText, isEn);
     const enCls = isEn ? ' is-en' : '';
-    const langTag = app.fpLang === 'both' ? `<span class="fp-lang-label">${isEn ? 'English LaTeX' : '中文稿'}</span>` : '';
+
+    const aiBar = isLocked
+      ? ''
+      : `<div class="fp-cell-bar"><button type="button" class="fp-cell-action" data-fp-fill="${escHtml(it.id)}" data-fp-fill-lang="${langKey}" title="将拟改内容填入右侧定稿">填入右栏</button></div>`;
+    const finalBar = isLocked
+      ? ''
+      : `<div class="fp-cell-bar"><button type="button" class="fp-cell-action" data-fp-start-edit="${escHtml(it.id)}" data-fp-edit-lang="${langKey}" title="原地编辑本段最终定稿">${ICON_EDIT}<span>编辑</span></button></div>`;
 
     return `
-      <div class="fp-lang-row" data-fp-lang-row="${langKey}">
-        ${langTag}
-        <div class="fp-cols-grid">
-          <div class="fp-cell col-orig${enCls}">
-            <div class="fp-prose">${dAi.origHtml || formatFragment(origText, isEn)}</div>
-          </div>
-          <div class="fp-cell col-ai${enCls}">
-            <button type="button" class="fp-fill-btn" data-fp-fill="${escHtml(it.id)}" data-fp-fill-lang="${langKey}" title="将拟改内容填入右侧定稿">填入右栏</button>
-            <div class="fp-prose">${dAi.revHtml || formatFragment(aiText, isEn)}</div>
-          </div>
-          <div class="fp-cell col-final${enCls}" data-fp-edit-cell="${escHtml(it.id)}" data-fp-edit-lang="${langKey}" title="点击直接编辑本段最终定稿（失焦自动保存）">
-            <div class="fp-prose">${dFin.revHtml || formatFragment(finalText, isEn)}</div>
-          </div>
+      <div class="fp-cols-grid">
+        <div class="fp-cell col-orig${enCls}">
+          <div class="fp-prose">${dAi.origHtml || formatFragment(origText, isEn)}</div>
+        </div>
+        <div class="fp-cell col-ai${enCls}">
+          ${aiBar}
+          <div class="fp-prose">${dAi.revHtml || formatFragment(aiText, isEn)}</div>
+        </div>
+        <div class="fp-cell col-final${enCls}" data-fp-edit-cell="${escHtml(it.id)}" data-fp-edit-lang="${langKey}">
+          ${finalBar}
+          <div class="fp-prose">${dFin.revHtml || formatFragment(finalText, isEn)}</div>
         </div>
       </div>
     `;
+  }
+
+  function renderFullPaperTranslateRow(it) {
+    const st = getRevItemState(it.id);
+    const origZh = getEffectiveOrigZh(it);
+    const dZh = renderDiffViews(origZh, st.rev_zh, false);
+    const showEnDiff = Boolean(app.fpTransDiffMap[it.id]);
+    const dEn = renderDiffViews(it.orig_en, st.rev_en, true);
+    const integ = checkLatexIntegrity(it.orig_en, st.rev_en);
+
+    const zhEditBtn = st.zhLocked
+      ? `<span class="locked-state-pill">${ICON_LOCK_CLOSED} 中文已锁定</span>`
+      : `<button type="button" class="fp-cell-action always-show" data-fp-start-edit="${escHtml(it.id)}" data-fp-edit-lang="zh">${ICON_EDIT}<span>编辑中文</span></button>`;
+
+    const integBadge = integ.ok
+      ? (integ.hasAnchors ? `<span class="integrity-pill ok" title="${escHtml(integ.summary)}">${ICON_CHECK} 锚点完整</span>` : '')
+      : `<span class="integrity-pill warn" title="${escHtml(integ.summary)}">缺 ${integ.issueCount} 处锚点</span>`;
+
+    const enContent = showEnDiff
+      ? (dEn.inlineHtml || formatFragment(st.rev_en, true))
+      : (dEn.revHtml || formatFragment(st.rev_en, true));
+
+    return `
+      <div class="fp-trans-grid">
+        <div class="fp-trans-zh-col ${st.zhLocked ? 'is-zh-locked' : ''}" data-fp-edit-cell="${escHtml(it.id)}" data-fp-edit-lang="zh">
+          <div class="fp-trans-meta-bar">
+            <span class="fp-trans-meta-left">${zhEditBtn}</span>
+            <span class="fp-trans-meta-right"><span class="count-pill">${countTextUnits(st.rev_zh, false)}</span></span>
+          </div>
+          <div class="fp-prose">${dZh.revHtml || formatFragment(st.rev_zh, false)}</div>
+        </div>
+        <div class="fp-trans-en-col" data-fp-edit-cell="${escHtml(it.id)}" data-fp-edit-lang="en">
+          <div class="fp-trans-meta-bar">
+            <span class="fp-trans-meta-left">
+              ${integBadge}
+              ${st.zhNeedsEnSync ? `<span class="sync-pill">待译英文</span>` : `<span class="status-pill status-approved">已对齐</span>`}
+              <span class="count-pill">${countTextUnits(st.rev_en, true)}</span>
+            </span>
+            <span class="fp-trans-meta-right">
+              <button type="button" class="btn btn-sm btn-quiet" data-fp-trans-diff="${escHtml(it.id)}" aria-pressed="${String(showEnDiff)}" title="切换显示英文红删蓝增对比">${showEnDiff ? '关闭对比' : '比原英文'}</button>
+              <button type="button" class="btn btn-sm btn-subtle" data-fp-copy-trans="${escHtml(it.id)}" title="复制带 Active Skills 与中文定稿的中译英提示词">复制翻译指令</button>
+              ${st.zhNeedsEnSync ? `<button type="button" class="btn btn-sm btn-subtle" data-fp-mark-synced="${escHtml(it.id)}" title="确认当前英文译稿已同步，清除待译状态">标为已译</button>` : ''}
+              <button type="button" class="btn btn-sm btn-subtle" data-fp-start-edit="${escHtml(it.id)}" data-fp-edit-lang="en">${ICON_EDIT}<span>编辑英文</span></button>
+            </span>
+          </div>
+          <div class="fp-prose">${enContent}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function wireFullPaperScrollSpy() {
+    if (app.fpScrollObserver) {
+      app.fpScrollObserver.disconnect();
+      app.fpScrollObserver = null;
+    }
+    const root = $('fullpaper-reader');
+    if (!root || !app.fullPaperMode || typeof IntersectionObserver === 'undefined') return;
+    const blocks = [...root.querySelectorAll('.fp-sec-block[data-fp-section]')];
+    if (!blocks.length) return;
+    app.fpScrollObserver = new IntersectionObserver((entries) => {
+      const visible = entries.filter((en) => en.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+      if (!visible.length) return;
+      const secId = visible[0].target.dataset.fpSection;
+      if (!secId) return;
+      for (const tab of $('section-nav').querySelectorAll('.sec-tab')) {
+        tab.classList.toggle('is-scroll-active', tab.dataset.sec === secId);
+      }
+    }, { root, rootMargin: '-8% 0px -75% 0px', threshold: 0 });
+    blocks.forEach((b) => app.fpScrollObserver.observe(b));
   }
 
   function renderFullPaperReader() {
@@ -1861,32 +2083,51 @@
     if (!body || !app.manuscript) return;
     const ms = app.manuscript;
     const items = ms.items || [];
-    const diffCount = items.filter((it) => it.hasProposal || hasEffectiveChange(it)).length;
-    $('fp-sheet-title').textContent = `${ms.brandName || 'Paper'} · ${ms.targetVenue || ''} 全文三栏`;
-    $('fp-sheet-sub').textContent = `${ms.paperTitle || ''} · 共 ${items.length} 节（${diffCount} 节含前后差异高亮 · 点击右栏任意段落原地编辑）`;
+    const isTrans = app.fpSubMode === 'translate';
+    $('fp-sheet-title').textContent = `${ms.brandName || 'Paper'} · ${ms.targetVenue || ''}`;
 
-    const shown = app.activeSection === 'all' ? items : items.filter((it) => it.section === app.activeSection);
+    let shown = app.activeSection === 'all' ? items : items.filter((it) => it.section === app.activeSection);
+    if (isTrans) {
+      if (app.fpTransFilter === 'pending') shown = shown.filter((it) => getRevItemState(it.id).zhNeedsEnSync);
+      else if (app.fpTransFilter === 'locked') shown = shown.filter((it) => getRevItemState(it.id).zhLocked);
+    }
+
+    if (!shown.length) {
+      body.innerHTML = `<div style="padding:36px 24px;"><div class="unchanged-banner">${isTrans && app.fpTransFilter === 'pending' ? '全部章节的中文修改均已对齐英文 LaTeX，当前无待译段落。' : (isTrans && app.fpTransFilter === 'locked' ? '尚未锁定任何中文定稿章节。在章节标题栏点击「锁定中文」即可归档定稿。' : '当前章节暂无内容。')}</div></div>`;
+      return;
+    }
+
     body.innerHTML = shown.map((it) => {
       const st = getRevItemState(it.id);
       const shortTitle = (it.title || '').includes(' · ') ? it.title.split(' · ')[0] : (it.title || '');
       const statusMeta = REV_STATUS_META[st.status] || REV_STATUS_META.unchanged;
-      const rows = app.fpLang === 'both'
-        ? renderFullPaperCellPair(it, 'zh') + renderFullPaperCellPair(it, 'en')
-        : renderFullPaperCellPair(it, app.fpLang);
+      const showStatusPill = st.status === 'approved' || st.status === 'pushed' || st.status === 'needs_work';
+      const secLockedCls = (!isTrans && app.fpLang === 'zh' && st.zhLocked) ? ' is-zh-locked' : '';
+      const lockBtn = `<button type="button" class="btn btn-lock-toggle" data-fp-lock="${escHtml(it.id)}" aria-pressed="${String(st.zhLocked)}" title="${st.zhLocked ? '点击解锁，恢复本节中文编辑权限' : '中文全部确定后加锁：整体变暗且不可修改'}">${st.zhLocked ? ICON_LOCK_CLOSED : ICON_LOCK_OPEN}<span>${st.zhLocked ? '中文已锁定 · 解锁' : '锁定中文'}</span></button>`;
+      const syncHint = (!isTrans && st.zhNeedsEnSync)
+        ? `<button type="button" class="sync-pill" data-fp-go-trans="${escHtml(it.id)}" title="中文已改动，点击前往中英翻译视图同步英文">待译英文</button>`
+        : '';
+
+      const inner = isTrans ? renderFullPaperTranslateRow(it) : renderFullPaperCellPair(it, app.fpLang);
       return `
-        <section class="fp-sec-block" id="fp-sec-${escHtml(it.id)}" data-fp-section="${escHtml(it.section)}">
+        <section class="fp-sec-block${secLockedCls}" id="fp-sec-${escHtml(it.id)}" data-fp-section="${escHtml(it.section)}">
           <div class="fp-sec-head">
-            <h2 class="fp-sec-title"><span class="fp-sec-code">${escHtml(it.code)}</span>${escHtml(shortTitle)}</h2>
+            <div class="fp-sec-title-group">
+              <h2 class="fp-sec-title"><span class="fp-sec-code">${escHtml(it.code)}</span>${escHtml(shortTitle)}</h2>
+              ${syncHint}
+              ${showStatusPill ? `<span class="status-pill ${statusMeta.cls}">${escHtml(statusMeta.label)}</span>` : ''}
+            </div>
             <div class="fp-sec-actions">
-              <span class="status-pill ${statusMeta.cls}">${escHtml(statusMeta.label)}</span>
-              <button type="button" class="btn btn-sm btn-quiet" data-fp-approve="${escHtml(it.id)}">确认</button>
-              <button type="button" class="btn btn-sm btn-subtle" data-fp-to-studio="${escHtml(it.id)}">单节精修 →</button>
+              ${lockBtn}
+              <button type="button" class="btn btn-sm btn-quiet" data-fp-approve="${escHtml(it.id)}">${st.status === 'approved' || st.status === 'pushed' ? '已确认' : '确认'}</button>
+              <button type="button" class="btn btn-sm btn-subtle" data-fp-to-studio="${escHtml(it.id)}">单节精修</button>
             </div>
           </div>
-          ${rows}
+          ${inner}
         </section>
       `;
     }).join('');
+    wireFullPaperScrollSpy();
   }
 
   function openFullPaperInlineEditor(cellEl) {
@@ -1896,22 +2137,37 @@
     const it = getRevItem(iid);
     if (!it) return;
     const st = getRevItemState(iid);
+    if (langKey === 'zh' && st.zhLocked) {
+      showToast(`${it.code} 中文已锁定，请先点击右上角「解锁」后再修改`);
+      return;
+    }
     const curVal = langKey === 'en' ? st.rev_en : st.rev_zh;
 
     cellEl.classList.add('is-editing');
-    cellEl.innerHTML = '';
+    cellEl.innerHTML = `
+      <div class="fp-edit-bar">
+        <span>正在编辑${langKey === 'en' ? '英文 LaTeX 译稿' : '中文最终定稿'} · 自动保存</span>
+        <span class="fp-edit-bar-btns">
+          <button type="button" class="btn btn-sm btn-subtle" data-fp-edit-copy="1">复制</button>
+          <button type="button" class="btn btn-sm btn-primary" data-fp-edit-done="1">完成 (Esc)</button>
+        </span>
+      </div>
+    `;
     const ta = document.createElement('textarea');
     ta.className = 'fp-inline-ta';
+    if (langKey === 'en') { ta.lang = 'en'; ta.spellcheck = true; }
     ta.value = curVal;
     cellEl.appendChild(ta);
 
-    const resize = () => { ta.style.height = 'auto'; ta.style.height = `${Math.max(140, ta.scrollHeight + 8)}px`; };
+    const resize = () => { ta.style.height = 'auto'; ta.style.height = `${Math.max(160, ta.scrollHeight + 12)}px`; };
     resize();
     ta.focus();
 
     let composing = false;
+    let closed = false;
     const saveVal = (val) => {
       const latestSt = getRevItemState(iid);
+      if (langKey === 'zh' && latestSt.zhLocked) return;
       if (langKey === 'en') {
         const nextStatus = latestSt.status === 'unchanged' && val.trim() !== it.orig_en.trim() ? 'pending' : latestSt.status;
         queueRevSave(iid, { rev_en: val, zhNeedsEnSync: false, enSyncedAt: nowIso(), status: nextStatus });
@@ -1928,16 +2184,22 @@
     ta.addEventListener('compositionstart', () => { composing = true; });
     ta.addEventListener('compositionend', () => { composing = false; saveVal(ta.value); resize(); });
     ta.addEventListener('input', () => { resize(); if (!composing) saveVal(ta.value); });
+
     const closeEditor = () => {
+      if (closed) return;
+      closed = true;
       saveVal(ta.value);
       cellEl.classList.remove('is-editing');
-      const isEn = langKey === 'en';
-      const origText = isEn ? it.orig_en : getEffectiveOrigZh(it);
-      const dFin = renderDiffViews(origText, ta.value, isEn);
-      cellEl.innerHTML = `<div class="fp-prose">${dFin.revHtml || formatFragment(ta.value, isEn)}</div>`;
+      const scroller = $('fullpaper-reader');
+      const savedTop = scroller ? scroller.scrollTop : 0;
+      renderFullPaperReader();
+      renderRevStats();
+      if (scroller) scroller.scrollTop = savedTop;
     };
-    ta.addEventListener('blur', closeEditor);
-    ta.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ta.blur(); } });
+    cellEl.querySelector('[data-fp-edit-copy]')?.addEventListener('mousedown', (ev) => { ev.preventDefault(); copyToClipboard(ta.value, '已复制当前编辑内容'); });
+    cellEl.querySelector('[data-fp-edit-done]')?.addEventListener('mousedown', (ev) => { ev.preventDefault(); closeEditor(); });
+    ta.addEventListener('blur', () => setTimeout(() => { if (!cellEl.contains(document.activeElement)) closeEditor(); }, 60));
+    ta.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); closeEditor(); } });
   }
 
   function renderRevisionAll() {
@@ -1967,6 +2229,10 @@
     if (!it) return;
     const isEn = langKey === 'en';
     const st = getRevItemState(it.id);
+    if (!isEn && st.zhLocked) {
+      showToast(`${it.code} 中文已锁定，请先解锁后再修改`);
+      return;
+    }
     const curText = isEn ? st.rev_en : st.rev_zh;
     if (recordUndo && curText !== newText) pushUndo(langKey, it.id, curText);
 
@@ -1993,6 +2259,10 @@
   function adoptParagraph(langKey, side, paraIdx) {
     const it = getRevItem(app.activeId);
     if (!it) return;
+    if (langKey === 'zh' && getRevItemState(it.id).zhLocked) {
+      showToast(`${it.code} 中文已锁定，请先解锁后再采用`);
+      return;
+    }
     const isEn = langKey === 'en';
     const srcParas = app.paraCache[langKey]?.[side] || [];
     const chosen = srcParas[paraIdx];
@@ -3602,16 +3872,33 @@
       }
     });
 
-    // Topbar Paper Tabs + Full-Paper / Studio Switch + Unified Directory Tree Events
-    const setFullPaperMode = (flag, jumpItemId = '') => {
+    // Topbar Paper Tabs + Unified 4-Way Mode Switch + Full-Paper / Translation Events
+    const setFullPaperMode = (flag, jumpItemId = '', subMode = null) => {
       app.fullPaperMode = Boolean(flag);
+      if (subMode) {
+        app.fpSubMode = subMode === 'translate' ? 'translate' : 'tri';
+        savePref('pw:fpSubMode', app.fpSubMode);
+      }
       savePref('pw:fullPaperMode', app.fullPaperMode ? '1' : '0');
       if (jumpItemId) app.activeId = jumpItemId;
       if (app.mode !== 'revision') setAppMode('revision');
       else renderRevisionAll();
       if (app.fullPaperMode && jumpItemId) {
-        setTimeout(() => $(`fp-sec-${jumpItemId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30);
+        setTimeout(() => $(`fp-sec-${jumpItemId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
       }
+    };
+
+    const copyBatchTranslationPrompt = () => {
+      const items = app.manuscript?.items || [];
+      const pending = items.filter((it) => getRevItemState(it.id).zhNeedsEnSync);
+      const locked = items.filter((it) => getRevItemState(it.id).zhLocked);
+      const targets = pending.length ? pending : locked;
+      const codes = targets.map((it) => `${it.code}(${it.id}${getRevItemState(it.id).zhLocked ? ',已锁中文' : ''})`).join('、');
+      const sk = app.activeSkills.length ? `，严格遵守已启用的 Skills（${app.activeSkills.join(', ')}）` : '';
+      const prompt = targets.length
+        ? `【中译英批量同步任务】请通过 Paper Workbench MCP 逐段读取 ${pending.length ? 'revision_list_zh_sync_queue' : 'revision_list_items(zh_locked=true)'}（共 ${targets.length} 节：${codes}）${sk}。\n要求：\n1. 严格以最终中文定稿为准逐句忠实翻译为出版级英文 LaTeX，严禁改动已锁定的中文内容；\n2. 完整保留全部 \\cite{}、\\label{}、\\ref{}、\\eqref{}、图表环境与实验数值；\n3. 翻译后调用 revision_propose_edit(item_id=..., rev_en=..., mark_en_synced=true) 写回。`
+        : `【全篇中译英核验】请通过 Paper Workbench MCP 逐段核查 revision_list_items 中的中英文一致性、引文完整度与学术表述${sk}。`;
+      copyToClipboard(prompt, targets.length ? `已复制 ${targets.length} 节中译英批量指令` : '已复制全篇中译英核验指令');
     };
 
     $('topbar-paper-tabs').addEventListener('click', (e) => {
@@ -3620,7 +3907,12 @@
     });
     $('top-read-seg').addEventListener('click', (e) => {
       const b = e.target.closest('[data-read-mode]');
-      if (b) setFullPaperMode(b.dataset.readMode === 'full');
+      if (!b) return;
+      const rm = b.dataset.readMode;
+      if (rm === 'rebuttal') setAppMode('rebuttal');
+      else if (rm === 'studio') setFullPaperMode(false);
+      else if (rm === 'translate') setFullPaperMode(true, '', 'translate');
+      else setFullPaperMode(true, '', 'tri');
     });
     $('fp-view-seg').addEventListener('click', (e) => {
       const b = e.target.closest('[data-fp-view]');
@@ -3640,6 +3932,19 @@
       savePref('pw:fpLang', app.fpLang);
       applyShellState();
       renderFullPaperReader();
+    });
+    $('fp-trans-filter-seg').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-trans-filter]');
+      if (!b) return;
+      app.fpTransFilter = b.dataset.transFilter;
+      applyShellState();
+      renderFullPaperReader();
+    });
+    $('btn-batch-trans-prompt').addEventListener('click', copyBatchTranslationPrompt);
+    $('btn-open-translate-from-dialog').addEventListener('click', () => {
+      $('zh-sync-dialog').close();
+      app.fpTransFilter = 'pending';
+      setFullPaperMode(true, '', 'translate');
     });
     $('fp-tog-clean-tex').addEventListener('click', () => {
       app.cleanTex = !app.cleanTex;
@@ -3664,7 +3969,13 @@
       const openFull = e.target.closest('[data-hub-open-full]');
       if (openFull) {
         if (openFull.dataset.hubOpenFull !== app.workspaces?.activeId) await switchWorkspaceById(openFull.dataset.hubOpenFull);
-        setFullPaperMode(true);
+        setFullPaperMode(true, '', 'tri');
+        return;
+      }
+      const openTrans = e.target.closest('[data-hub-open-trans]');
+      if (openTrans) {
+        if (openTrans.dataset.hubOpenTrans !== app.workspaces?.activeId) await switchWorkspaceById(openTrans.dataset.hubOpenTrans);
+        setFullPaperMode(true, '', 'translate');
         return;
       }
       const openStudio = e.target.closest('[data-hub-open-studio]');
@@ -3702,6 +4013,7 @@
       }
     });
 
+    // Full-paper clicks (non-accidental edit: edit via explicit Edit button OR dblclick!)
     $('fp-sections-body').addEventListener('click', (e) => {
       const zoomImg = e.target.closest('img[data-zoom-src]');
       if (zoomImg) {
@@ -3718,8 +4030,53 @@
         if (wrap) {
           const next = !wrap.classList.contains('is-expanded');
           wrap.classList.toggle('is-expanded', next);
-          expBtn.textContent = next ? '收起表格 ✕' : '放大查看表格';
+          expBtn.textContent = next ? '收起表格' : '放大查看表格';
         }
+        return;
+      }
+      const lockBtn = e.target.closest('[data-fp-lock]');
+      if (lockBtn) {
+        const iid = lockBtn.dataset.fpLock;
+        const cur = getRevItemState(iid).zhLocked;
+        toggleSectionZhLock(iid, !cur);
+        return;
+      }
+      const goTrans = e.target.closest('[data-fp-go-trans]');
+      if (goTrans) {
+        app.fpTransFilter = 'all';
+        setFullPaperMode(true, goTrans.dataset.fpGoTrans, 'translate');
+        return;
+      }
+      const transDiffBtn = e.target.closest('[data-fp-trans-diff]');
+      if (transDiffBtn) {
+        const iid = transDiffBtn.dataset.fpTransDiff;
+        app.fpTransDiffMap[iid] = !app.fpTransDiffMap[iid];
+        const scroller = $('fullpaper-reader');
+        const top = scroller ? scroller.scrollTop : 0;
+        renderFullPaperReader();
+        if (scroller) scroller.scrollTop = top;
+        return;
+      }
+      const copyTransBtn = e.target.closest('[data-fp-copy-trans]');
+      if (copyTransBtn) {
+        copyComposedSkillPrompt('translation', { itemId: copyTransBtn.dataset.fpCopyTrans });
+        return;
+      }
+      const markSyncedBtn = e.target.closest('[data-fp-mark-synced]');
+      if (markSyncedBtn) {
+        const iid = markSyncedBtn.dataset.fpMarkSynced;
+        queueRevSave(iid, { zhNeedsEnSync: false, enSyncedAt: nowIso() });
+        const scroller = $('fullpaper-reader');
+        const top = scroller ? scroller.scrollTop : 0;
+        renderRevisionAll();
+        if (scroller) scroller.scrollTop = top;
+        showToast('已标为中英翻译对齐');
+        return;
+      }
+      const startEdit = e.target.closest('[data-fp-start-edit]');
+      if (startEdit) {
+        const cell = startEdit.closest('[data-fp-edit-cell]');
+        if (cell) openFullPaperInlineEditor(cell);
         return;
       }
       const fillBtn = e.target.closest('[data-fp-fill]');
@@ -3728,29 +4085,50 @@
         const lk = fillBtn.dataset.fpFillLang;
         const it = getRevItem(iid);
         if (!it) return;
+        if (lk === 'zh' && getRevItemState(iid).zhLocked) {
+          showToast(`${it.code} 中文已锁定，请先解锁后再填入`);
+          return;
+        }
         const val = lk === 'en' ? it.rev_en : it.rev_zh;
         queueRevSave(iid, lk === 'en' ? { rev_en: val, zhNeedsEnSync: false } : { rev_zh: val });
+        const scroller = $('fullpaper-reader');
+        const top = scroller ? scroller.scrollTop : 0;
         renderFullPaperReader();
-        showToast(`已将 ${it.code} 拟改填入右栏定稿 ✓`);
+        if (scroller) scroller.scrollTop = top;
+        showToast(`已将 ${it.code} 拟改填入右栏定稿`);
         return;
       }
       const appBtn = e.target.closest('[data-fp-approve]');
       if (appBtn) {
         queueRevSave(appBtn.dataset.fpApprove, { status: 'approved' });
+        const scroller = $('fullpaper-reader');
+        const top = scroller ? scroller.scrollTop : 0;
         renderRevisionAll();
-        showToast('已标为确认修改 ✓');
+        if (scroller) scroller.scrollTop = top;
+        showToast('已标为确认修改');
         return;
       }
       const toStudio = e.target.closest('[data-fp-to-studio]');
       if (toStudio) {
         app.activeSection = 'all';
         setFullPaperMode(false, toStudio.dataset.fpToStudio);
-        return;
       }
+    });
+
+    // Double-click inside Final or EN Translation cell opens inline editor (only if unlocked!)
+    $('fp-sections-body').addEventListener('dblclick', (e) => {
+      if (e.target.closest('button, a, img, textarea')) return;
       const editCell = e.target.closest('[data-fp-edit-cell]');
-      if (editCell && !e.target.closest('button, a, img')) {
-        openFullPaperInlineEditor(editCell);
-      }
+      if (editCell) openFullPaperInlineEditor(editCell);
+    });
+
+    $('btn-studio-zh-lock').addEventListener('click', () => {
+      if (!app.activeId) return;
+      toggleSectionZhLock(app.activeId, !getRevItemState(app.activeId).zhLocked);
+    });
+    $('btn-studio-copy-trans').addEventListener('click', () => {
+      if (!app.activeId) return;
+      copyComposedSkillPrompt('translation', { itemId: app.activeId });
     });
 
     // Revision Studio Navigation & Three-Pane Controls
@@ -3799,6 +4177,10 @@
     // Final Pane Mode Switchers (preview / edit / vs-orig / vs-ai / vs-baseline)
     $('zh-final-mode').addEventListener('click', (e) => {
       const b = e.target.closest('button[data-fmode]'); if (!b) return;
+      if (b.dataset.fmode === 'edit' && app.activeId && getRevItemState(app.activeId).zhLocked) {
+        showToast('本节中文已锁定，请先点击「解锁中文」后再修改');
+        return;
+      }
       app.finalMode.zh = b.dataset.fmode; const it = getRevItem(app.activeId); if (it) renderFinalPaneState(it, 'zh');
       if (b.dataset.fmode === 'edit') $('zh-inline-editor').focus();
     });
@@ -3809,6 +4191,10 @@
     });
     const openEditFromPreview = (langKey) => {
       if (app.finalMode[langKey] !== 'preview') return;
+      if (langKey === 'zh' && app.activeId && getRevItemState(app.activeId).zhLocked) {
+        showToast('本节中文已锁定，请先点击「解锁中文」后再修改');
+        return;
+      }
       app.finalMode[langKey] = 'edit';
       const it = getRevItem(app.activeId);
       if (it) renderFinalPaneState(it, langKey);
@@ -3961,23 +4347,46 @@
     $('push-checklist').addEventListener('change', updatePushSummary);
     $('btn-pdf-recompile').addEventListener('click', () => compileOnlyAndPreview(true));
     $('btn-zh-sync-list').addEventListener('click', () => {
-      const list = (app.manuscript?.items || []).filter((it) => getRevItemState(it.id).zhNeedsEnSync);
-      $('zh-sync-body').innerHTML = list.length ? list.map((it) => {
-        const d = renderDiffViews(getEffectiveOrigZh(it), getRevItemState(it.id).rev_zh, false);
-        return `<div class="zh-sync-item"><div class="zh-sync-item-head"><span>${escHtml(it.code)} · ${escHtml(it.title)}</span><button class="btn btn-sm btn-subtle" data-jump-sync="${escHtml(it.id)}">定位</button></div><div class="zh-sync-diff-preview">${d.inlineHtml}</div></div>`;
-      }).join('') : `<div class="unchanged-banner">当前没有待同步英文的中文改动。</div>`;
+      const items = app.manuscript?.items || [];
+      const list = items.filter((it) => getRevItemState(it.id).zhNeedsEnSync);
+      const lockedCnt = items.filter((it) => getRevItemState(it.id).zhLocked).length;
+      const summaryHtml = `
+        <div class="zh-sync-summary">
+          <span class="trans-metric-pill ${lockedCnt ? 'ok' : ''}">已锁中文：${lockedCnt} / ${items.length}</span>
+          <span class="trans-metric-pill ${list.length ? 'warn' : 'ok'}">待译英文：${list.length} 段</span>
+          <span class="trans-metric-pill">已对齐：${items.length - list.length} 段</span>
+        </div>
+      `;
+      $('zh-sync-body').innerHTML = summaryHtml + (list.length ? list.map((it) => {
+        const st = getRevItemState(it.id);
+        const integ = checkLatexIntegrity(it.orig_en, st.rev_en);
+        const d = renderDiffViews(getEffectiveOrigZh(it), st.rev_zh, false);
+        return `
+          <div class="zh-sync-item">
+            <div class="zh-sync-item-head">
+              <span>${escHtml(it.code)} · ${escHtml(it.title)}</span>
+              <span class="zh-sync-item-actions">
+                ${st.zhLocked ? `<span class="locked-state-pill">${ICON_LOCK_CLOSED} 已锁中文</span>` : ''}
+                ${!integ.ok ? `<span class="integrity-pill warn" title="${escHtml(integ.summary)}">缺 ${integ.issueCount} 锚点</span>` : ''}
+                <button type="button" class="btn btn-sm btn-subtle" data-sync-copy="${escHtml(it.id)}">复制翻译指令</button>
+                <button type="button" class="btn btn-sm btn-primary" data-jump-sync="${escHtml(it.id)}">去翻译</button>
+              </span>
+            </div>
+            <div class="zh-sync-diff-preview">${d.inlineHtml}</div>
+          </div>
+        `;
+      }).join('') : `<div class="unchanged-banner">当前全部章节的中文修改均已对齐英文 LaTeX。</div>`);
       $('zh-sync-dialog').showModal();
     });
     $('zh-sync-body').addEventListener('click', (e) => {
+      const cp = e.target.closest('[data-sync-copy]');
+      if (cp) { copyComposedSkillPrompt('translation', { itemId: cp.dataset.syncCopy }); return; }
       const b = e.target.closest('[data-jump-sync]'); if (!b) return;
-      $('zh-sync-dialog').close(); jumpToRevisionItem(b.dataset.jumpSync);
+      $('zh-sync-dialog').close();
+      app.fpTransFilter = 'all';
+      setFullPaperMode(true, b.dataset.jumpSync, 'translate');
     });
-    $('btn-copy-sync-prompt').addEventListener('click', () => {
-      const list = (app.manuscript?.items || []).filter((it) => getRevItemState(it.id).zhNeedsEnSync);
-      const codes = list.map((it) => `${it.code}(${it.id})`).join('、');
-      const sk = app.activeSkills.length ? `，并严格遵守已启用的 Skills（${app.activeSkills.join(', ')}）` : '';
-      copyToClipboard(`请通过 Paper Workbench MCP 读取 revision_list_zh_sync_queue 中的中文改动（${codes}）${sk}，精确同步为学术英文 LaTeX 并调用 revision_propose_edit 写回工作台。`, '已复制同步口令 ✓');
-    });
+    $('btn-copy-sync-prompt').addEventListener('click', copyBatchTranslationPrompt);
 
     $('btn-more').addEventListener('click', (e) => { e.stopPropagation(); $('project-popover').hidden = true; $('more-menu').hidden = !$('more-menu').hidden; });
     $('reb-btn-backup').addEventListener('click', (e) => { e.stopPropagation(); $('project-popover').hidden = true; $('reb-backup-menu').hidden = !$('reb-backup-menu').hidden; });

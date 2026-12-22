@@ -14,7 +14,10 @@ import shutil
 import signal
 import subprocess
 import time
-import tomllib
+try:
+    import tomllib  # Python 3.11+
+except ImportError:
+    tomllib = None  # type: ignore[assignment]
 from pathlib import Path
 from typing import Any, Callable
 
@@ -316,8 +319,11 @@ def _configuration_overrides(job_dir: Path) -> list[str]:
     config_home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
     config_path = config_home / "config.toml"
     try:
-        config = tomllib.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+        if config_path.is_file() and tomllib is not None:
+            config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+        else:
+            config = {}
+    except Exception as exc:
         raise AIError("无法读取当前 Codex 配置；请先确认本机 Codex 能正常启动。") from exc
 
     overrides = [

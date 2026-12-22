@@ -52,6 +52,60 @@ def local_stamp() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
+def check_latex_translation_integrity(orig_en: str, rev_en: str) -> dict[str, Any]:
+    """Compare LaTeX structural anchors (citations, labels, refs, figures, tables) between orig_en and rev_en."""
+    def extract_keys(text: str, pattern: str) -> list[str]:
+        keys: list[str] = []
+        seen: set[str] = set()
+        for m in re.finditer(pattern, text or ""):
+            for part in m.group(1).split(","):
+                k = part.strip()
+                if k and k not in seen:
+                    seen.add(k)
+                    keys.append(k)
+        return keys
+
+    orig_cites = extract_keys(orig_en, r"\\(?:citep|citet|citeyearpar|cite)\{([^}]*)\}")
+    rev_cites = set(extract_keys(rev_en, r"\\(?:citep|citet|citeyearpar|cite)\{([^}]*)\}"))
+    missing_cites = [k for k in orig_cites if k not in rev_cites]
+
+    orig_labels = extract_keys(orig_en, r"\\label\{([^}]*)\}")
+    rev_labels = set(extract_keys(rev_en, r"\\label\{([^}]*)\}"))
+    missing_labels = [k for k in orig_labels if k not in rev_labels]
+
+    orig_refs = extract_keys(orig_en, r"\\(?:eqref|[Cc]?ref)\{([^}]*)\}")
+    rev_refs = set(extract_keys(rev_en, r"\\(?:eqref|[Cc]?ref)\{([^}]*)\}"))
+    missing_refs = [k for k in orig_refs if k not in rev_refs]
+
+    fig_orig = len(re.findall(r"\\begin\{figure\*?\}", orig_en or ""))
+    fig_rev = len(re.findall(r"\\begin\{figure\*?\}", rev_en or ""))
+    tab_orig = len(re.findall(r"\\begin\{table\*?\}", orig_en or ""))
+    tab_rev = len(re.findall(r"\\begin\{table\*?\}", rev_en or ""))
+    inp_orig = extract_keys(orig_en, r"\\input\{([^}]*)\}")
+    inp_rev = set(extract_keys(rev_en, r"\\input\{([^}]*)\}"))
+    missing_inputs = [k for k in inp_orig if k not in inp_rev]
+
+    ok = (
+        not missing_cites
+        and not missing_labels
+        and not missing_refs
+        and not missing_inputs
+        and fig_rev >= fig_orig
+        and tab_rev >= tab_orig
+    )
+    return {
+        "ok": ok,
+        "missingCitations": missing_cites,
+        "missingLabels": missing_labels,
+        "missingRefs": missing_refs,
+        "missingInputs": missing_inputs,
+        "figureCountOrig": fig_orig,
+        "figureCountRev": fig_rev,
+        "tableCountOrig": tab_orig,
+        "tableCountRev": tab_rev,
+    }
+
+
 def atomic_write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -215,6 +269,7 @@ class WorkbenchStore:
                     "title": it.get("title", ""),
                     "status": st.get("status", "unchanged"),
                     "zhNeedsEnSync": bool(st.get("zhNeedsEnSync")),
+                    "zhLocked": bool(st.get("zhLocked")),
                     "pushedAt": st.get("pushedAt", ""),
                 }
             for pt in self.reb_source.get("points", []):
@@ -257,6 +312,8 @@ class WorkbenchStore:
             "orig_zh": "",
             "rev_zh": item.get("rev_zh", ""),
             "rev_en": item.get("rev_en", ""),
+            "zhLocked": False,
+            "zhLockedAt": "",
             "zhNeedsEnSync": False,
             "zhEditedAt": "",
             "enSyncedAt": "",
@@ -381,6 +438,7 @@ class WorkbenchStore:
         section: str | None = None,
         status: str | None = None,
         zh_needs_sync: bool | None = None,
+        zh_locked: bool | None = None,
     ) -> list[dict[str, Any]]:
         with self._lock:
             out: list[dict[str, Any]] = []
@@ -395,6 +453,9 @@ class WorkbenchStore:
                 needs = bool(st.get("zhNeedsEnSync"))
                 if zh_needs_sync is not None and needs != zh_needs_sync:
                     continue
+                locked = bool(st.get("zhLocked"))
+                if zh_locked is not None and locked != zh_locked:
+                    continue
                 out.append({
                     "id": it["id"],
                     "section": it.get("section", ""),
@@ -403,6 +464,8 @@ class WorkbenchStore:
                     "lineRange": it.get("lineRange", ""),
                     "status": cur_status,
                     "hasProposal": bool(it.get("hasProposal")),
+                    "zhLocked": locked,
+                    "zhLockedAt": st.get("zhLockedAt", ""),
                     "zhNeedsEnSync": needs,
                     "ownerNote": st.get("ownerNote", ""),
                     "pushedAt": st.get("pushedAt", ""),
@@ -439,6 +502,17 @@ class WorkbenchStore:
                     continue
                 it = items_by_id[iid]
                 rec = cur_items.setdefault(iid, self._default_rev_item_state(it))
+                # Enforce hard Chinese lock guard unless explicitly unlocking in the same request
+                is_currently_locked = bool(rec.get("zhLocked"))
+                unlocking_now = ("zhLocked" in patch and patch["zhLocked"] is False)
+                if is_currently_locked and not unlocking_now:
+                    if "rev_zh" in patch and isinstance(patch["rev_zh"], str) and patch["rev_zh"] != rec.get("rev_zh", ""):
+                        raise ValueError(f"段落 {it.get('code') or iid} 的中文定稿已锁定，请先解锁后再修改中文。")
+                    if "orig_zh" in patch and isinstance(patch["orig_zh"], str) and patch["orig_zh"] != rec.get("orig_zh", ""):
+                        raise ValueError(f"段落 {it.get('code') or iid} 的中文原稿已锁定，请先解锁后再修改。")
+                if "zhLocked" in patch and isinstance(patch["zhLocked"], bool):
+                    rec["zhLocked"] = patch["zhLocked"]
+                    rec["zhLockedAt"] = now if patch["zhLocked"] else ""
                 if "status" in patch and patch["status"] in VALID_REV_STATUSES:
                     rec["status"] = patch["status"]
                 for field in ("orig_zh", "rev_zh", "rev_en", "ownerNote", "zhEditedAt", "enSyncedAt"):
@@ -457,6 +531,33 @@ class WorkbenchStore:
             self._save_rev_state_locked()
             return {"ok": True, "updatedAt": self.rev_state["updatedAt"]}
 
+    def revision_set_zh_lock(self, item_ids: str | list[str], locked: bool) -> dict[str, Any]:
+        ids = [item_ids] if isinstance(item_ids, str) else list(item_ids or [])
+        if not ids:
+            raise ValueError("请指定至少一个段落 ID。")
+        with self._lock:
+            items_by_id = {it["id"]: it for it in self.manuscript.get("items", [])}
+            cur_items = self.rev_state.setdefault("items", {})
+            now = utc_now()
+            updated: list[str] = []
+            for iid in ids:
+                if iid not in items_by_id:
+                    raise ValueError(f"未找到段落 ID: {iid}")
+                rec = cur_items.setdefault(iid, self._default_rev_item_state(items_by_id[iid]))
+                rec["zhLocked"] = bool(locked)
+                rec["zhLockedAt"] = now if locked else ""
+                rec["updatedAt"] = now
+                updated.append(iid)
+            self._save_rev_state_locked()
+            return {
+                "ok": True,
+                "locked": bool(locked),
+                "itemIds": updated,
+                "revisionState": self.rev_state,
+                "workflow": self.get_workflow_summary(),
+                "bridge": self.get_bridge_map(),
+            }
+
     def revision_propose_edit(
         self,
         item_id: str,
@@ -473,6 +574,8 @@ class WorkbenchStore:
             if not it:
                 raise ValueError(f"未找到段落 ID: {item_id}")
             rec = self.rev_state.setdefault("items", {}).setdefault(item_id, self._default_rev_item_state(it))
+            if rev_zh is not None and rec.get("zhLocked") and rev_zh != rec.get("rev_zh", ""):
+                raise ValueError(f"段落 {it.get('code') or item_id} 的中文已锁定（zhLocked=true），禁止覆盖中文定稿；请仅更新英文 rev_en 或先解锁。")
             now = utc_now()
             if rev_en is not None:
                 rec["rev_en"] = rev_en
@@ -514,16 +617,21 @@ class WorkbenchStore:
             for it in self.manuscript.get("items", []):
                 st = self.rev_state.get("items", {}).get(it["id"], {})
                 if st.get("zhNeedsEnSync"):
+                    orig_en = it.get("orig_en", "")
+                    rev_en = st.get("rev_en", "")
                     out.append({
                         "id": it["id"],
                         "code": it.get("code", ""),
                         "title": it.get("title", ""),
+                        "zhLocked": bool(st.get("zhLocked")),
+                        "zhLockedAt": st.get("zhLockedAt", ""),
                         "orig_zh": st.get("orig_zh") or it.get("orig_zh", ""),
                         "rev_zh": st.get("rev_zh", ""),
-                        "orig_en": it.get("orig_en", ""),
-                        "rev_en": st.get("rev_en", ""),
+                        "orig_en": orig_en,
+                        "rev_en": rev_en,
                         "ownerNote": st.get("ownerNote", ""),
                         "zhEditedAt": st.get("zhEditedAt", ""),
+                        "integrity": check_latex_translation_integrity(orig_en, rev_en),
                     })
             return out
 
@@ -541,6 +649,7 @@ class WorkbenchStore:
             compile_info = self.rev_state.get("lastCompile") or {}
 
             zh_sync_cnt = sum(1 for it in items if st_map.get(it["id"], {}).get("zhNeedsEnSync"))
+            zh_locked_cnt = sum(1 for it in items if st_map.get(it["id"], {}).get("zhLocked"))
             open_local = sum(1 for r in reqs if r.get("status") in ("open", "proposed"))
             unpushed_approved = sum(1 for it in items if st_map.get(it["id"], {}).get("status") == "approved")
             drifted = sum(1 for it in items if anchors.get(it["id"]) == "drifted")
@@ -558,6 +667,8 @@ class WorkbenchStore:
                 },
                 "submissionChecklist": dict(self.rev_state.get("submissionChecklist") or {}),
                 "readiness": {
+                    "totalItems": len(items),
+                    "zhLockedCount": zh_locked_cnt,
                     "zhNeedsEnSyncCount": zh_sync_cnt,
                     "openLocalRequestCount": open_local,
                     "unpushedApprovedCount": unpushed_approved,

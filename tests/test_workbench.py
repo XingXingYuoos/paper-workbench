@@ -484,7 +484,7 @@ class PaperWorkbenchIntegrationTests(unittest.TestCase):
         self.assertEqual(len(tool_names), len(TOOLS_SCHEMA))
         expected_tools = {
             "skills_list", "skills_get_active", "skills_set_active", "skills_read", "skills_compose_prompt",
-            "revision_list_items", "revision_get_item", "revision_propose_edit", "revision_set_status",
+            "revision_list_items", "revision_set_zh_lock", "revision_get_item", "revision_propose_edit", "revision_set_status",
             "revision_add_note", "revision_list_zh_sync_queue", "revision_sync_from_latex", "revision_push_to_latex",
             "revision_get_workflow_stage", "revision_set_workflow_stage", "revision_list_local_requests", "revision_resolve_local_request",
             "rebuttal_list_reviewers", "rebuttal_get_reviewer", "rebuttal_upsert_comment", "rebuttal_update_draft",
@@ -1117,6 +1117,89 @@ class PaperWorkbenchIntegrationTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
             th.join(timeout=5)
+
+    # ------------------------------------------------------------------
+    # 16. Per-Section Chinese Finalized Lock & Translation Integrity Guard
+    # ------------------------------------------------------------------
+    def test_16_zh_lock_and_translation_integrity(self) -> None:
+        # Lock intro-p1 Chinese content via REST endpoint
+        code, lock_res, _ = http_json(
+            f"{self.base_url}/api/revision/lock",
+            method="POST",
+            body={"itemId": "intro-p1", "locked": True},
+        )
+        self.assertEqual(code, 200, lock_res)
+        self.assertTrue(lock_res["ok"])
+        self.assertTrue(lock_res["locked"])
+        self.assertEqual(lock_res["workflow"]["readiness"]["zhLockedCount"], 1)
+
+        # Attempting to modify rev_zh while locked MUST be rejected (400)
+        code, bad_res, _ = http_json(
+            f"{self.base_url}/api/revision/state",
+            method="POST",
+            body={"items": {"intro-p1": {"rev_zh": "试图绕过锁定修改中文"}}},
+        )
+        self.assertEqual(code, 400, bad_res)
+        self.assertIn("锁定", bad_res.get("error", ""))
+
+        # MCP revision_propose_edit with rev_zh while locked MUST also fail
+        code, mcp_bad, _ = http_json(
+            f"{self.base_url}/mcp",
+            method="POST",
+            body={
+                "jsonrpc": "2.0",
+                "id": 91,
+                "method": "tools/call",
+                "params": {"name": "revision_propose_edit", "arguments": {"item_id": "intro-p1", "rev_zh": "MCP覆盖"}},
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(mcp_bad["result"]["isError"])
+
+        # Translating/updating rev_en while Chinese is locked MUST succeed cleanly!
+        code, en_ok, _ = http_json(
+            f"{self.base_url}/api/revision/propose",
+            method="POST",
+            body={
+                "itemId": "intro-p1",
+                "rev_en": "Updated faithful English translation preserving \\cite{smith2023ts}.",
+                "markEnSynced": True,
+                "status": "approved",
+            },
+        )
+        self.assertEqual(code, 200, en_ok)
+        self.assertTrue(en_ok["item"]["state"]["zhLocked"])
+        self.assertFalse(en_ok["item"]["state"]["zhNeedsEnSync"])
+
+        # Translation prompt composition marks CHINESE LOCKED & checks integrity
+        code, tr_prompt, _ = http_json(
+            f"{self.base_url}/api/skills/compose",
+            method="POST",
+            body={"taskType": "translation", "itemId": "intro-p1"},
+        )
+        self.assertEqual(code, 200, tr_prompt)
+        self.assertIn("CHINESE LOCKED", tr_prompt["prompt"])
+
+        # Unlock via MCP and verify Chinese edits succeed again
+        code, mcp_unlock, _ = http_json(
+            f"{self.base_url}/mcp",
+            method="POST",
+            body={
+                "jsonrpc": "2.0",
+                "id": 92,
+                "method": "tools/call",
+                "params": {"name": "revision_set_zh_lock", "arguments": {"item_id": "intro-p1", "locked": False}},
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertFalse(mcp_unlock["result"]["isError"], mcp_unlock)
+        code, zh_ok, _ = http_json(
+            f"{self.base_url}/api/revision/state",
+            method="POST",
+            body={"items": {"intro-p1": {"rev_zh": "解锁后正常更新中文定稿。"}}},
+        )
+        self.assertEqual(code, 200, zh_ok)
+        self.assertTrue(zh_ok["ok"])
 
 
 if __name__ == "__main__":

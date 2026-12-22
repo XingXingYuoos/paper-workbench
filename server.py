@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlparse
 
 from backends import LatexBackendError
 from mcp_server import SUPPORTED_PROTOCOL_VERSIONS, WorkbenchMCPServer
-from workbench_store import local_stamp, utc_now
+from workbench_store import check_latex_translation_integrity, local_stamp, utc_now
 from workspace_manager import WorkspaceManager
 
 ROOT = Path(__file__).resolve().parent
@@ -640,6 +640,11 @@ def make_handler(
                     res["bridge"] = store.get_bridge_map()
                     self._send_json(res)
                     return
+                if path == "/api/revision/lock":
+                    target_ids = body.get("itemIds") if isinstance(body.get("itemIds"), list) else str(body.get("itemId") or "")
+                    res = store.revision_set_zh_lock(target_ids, bool(body.get("locked", True)))
+                    self._send_json(res)
+                    return
                 if path == "/api/revision/propose":
                     item = store.revision_propose_edit(
                         str(body["itemId"]),
@@ -813,12 +818,14 @@ def make_handler(
                             "id": it["id"],
                             "code": it.get("code", ""),
                             "title": it.get("title", ""),
+                            "zhLocked": bool(it.get("state", {}).get("zhLocked")),
                             "orig_zh": it.get("effectiveOrigZh", ""),
                             "rev_zh": it.get("effectiveRevZh", ""),
                             "orig_en": it.get("orig_en", ""),
                             "rev_en": it.get("effectiveRevEn", ""),
                             "ownerNote": it.get("state", {}).get("ownerNote", ""),
                             "localRequests": local_reqs,
+                            "integrity": check_latex_translation_integrity(it.get("orig_en", ""), it.get("effectiveRevEn", "")),
                         }
                     elif task_type == "rebuttal" and body.get("reviewerId"):
                         rv = store.rebuttal_get_reviewer(str(body["reviewerId"]))

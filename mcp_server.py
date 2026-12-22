@@ -75,12 +75,23 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
     # ---- Revision Studio (8) ----
     _tool(
         "revision_list_items",
-        "List manuscript paragraphs in Revision Studio with status, ZH->EN sync flags, and linked rebuttal comments.",
+        "List manuscript paragraphs in Revision Studio with status, Chinese lock state, ZH->EN sync flags, and linked rebuttal comments.",
         {
             "section": {"type": "string", "description": "Filter by section ID or 'all'."},
             "status": {"type": "string", "description": "Filter by status: unchanged|pending|approved|needs_work|pushed."},
             "zh_needs_sync": {"type": "boolean", "description": "Filter only items edited in Chinese awaiting English sync."},
+            "zh_locked": {"type": "boolean", "description": "Filter by Chinese finalized lock status (true/false)."},
         },
+    ),
+    _tool(
+        "revision_set_zh_lock",
+        "Lock or unlock finalized Chinese content for one or more sections (locked sections reject Chinese writes while allowing English translation).",
+        {
+            "item_id": {"type": "string", "description": "Single paragraph ID to lock/unlock."},
+            "item_ids": {"type": "array", "items": {"type": "string"}, "description": "Optional batch list of paragraph IDs."},
+            "locked": {"type": "boolean", "description": "True to lock Chinese content; false to unlock."},
+        },
+        required=["locked"],
     ),
     _tool(
         "revision_get_item",
@@ -585,7 +596,11 @@ class WorkbenchMCPServer:
                 section=args.get("section"),
                 status=args.get("status"),
                 zh_needs_sync=args.get("zh_needs_sync"),
+                zh_locked=args.get("zh_locked"),
             )
+        if name == "revision_set_zh_lock":
+            target_ids = args.get("item_ids") if isinstance(args.get("item_ids"), list) else str(args.get("item_id") or "")
+            return s.revision_set_zh_lock(target_ids, bool(args.get("locked", True)))
         if name == "revision_get_item":
             return s.revision_get_item(str(args["item_id"]))
         if name == "revision_propose_edit":

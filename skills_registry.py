@@ -423,23 +423,37 @@ class SkillsRegistry:
                 "If editing via Paper Workbench MCP, update the paragraph via `revision_propose_edit` and call `revision_resolve_local_request`."
             )
         elif task_type == "translation":
-            parts.append("## Stage 3 · Final Translation & Submission Alignment Task")
+            parts.append("## Stage 3 · Final Chinese → English LaTeX Translation & Alignment Task")
             if ctx.get("paperTitle"):
                 parts.append(f"- Paper: {ctx['paperTitle']}")
             if ctx.get("targetVenue"):
                 parts.append(f"- Target Venue: {ctx['targetVenue']}")
             if ctx.get("code") or ctx.get("title"):
-                parts.append(f"- Paragraph: {ctx.get('code', '')} · {ctx.get('title', '')} (ID: {ctx.get('id', '')})")
+                lock_tag = " [CHINESE LOCKED · AUTHORITATIVE]" if ctx.get("zhLocked") else ""
+                parts.append(f"- Paragraph: {ctx.get('code', '')} · {ctx.get('title', '')} (ID: {ctx.get('id', '')}){lock_tag}")
             if ctx.get("rev_zh"):
-                parts.append(f"\n### Finalized Chinese Manuscript (Authoritative Content)\n{ctx['rev_zh']}")
+                parts.append(f"\n### Authoritative Finalized Chinese Content (Do NOT modify Chinese)\n{ctx['rev_zh']}")
             if ctx.get("orig_en"):
-                parts.append(f"\n### Prior English LaTeX (Preserve Commands, Labels & Citations)\n```latex\n{ctx['orig_en']}\n```")
+                parts.append(f"\n### Prior English LaTeX (Preserve All \\cite, \\ref, \\label, Figure/Table & Math Anchors)\n```latex\n{ctx['orig_en']}\n```")
             if ctx.get("rev_en") and ctx.get("rev_en") != ctx.get("orig_en"):
                 parts.append(f"\n### Current English Draft\n```latex\n{ctx['rev_en']}\n```")
+            integ = ctx.get("integrity") or {}
+            warns: list[str] = []
+            if integ.get("missingCitations"):
+                warns.append(f"Missing citations: {', '.join(integ['missingCitations'])}")
+            if integ.get("missingLabels"):
+                warns.append(f"Missing labels: {', '.join(integ['missingLabels'])}")
+            if integ.get("missingRefs"):
+                warns.append(f"Missing refs: {', '.join(integ['missingRefs'])}")
+            if integ.get("missingInputs"):
+                warns.append(f"Missing \\input files: {', '.join(integ['missingInputs'])}")
+            if warns:
+                parts.append("\n### Structural Integrity Alerts to Fix\n" + "\n".join(f"- {w}" for w in warns))
             parts.append(
                 "\n## Requested Output\n"
-                "Translate the finalized Chinese content into restrained, publication-grade English LaTeX obeying all Active Skills. "
-                "Keep every numeric value, experimental condition, LaTeX macro, and citation key accurate, then call `revision_propose_edit` with `mark_en_synced=true`."
+                "1. Faithfully translate the finalized Chinese content sentence-by-sentence into restrained, top-venue English LaTeX obeying all Active Skills.\n"
+                "2. Preserve EVERY numeric result, experimental condition, LaTeX command, math symbol, \\cite{}, \\label{}, \\ref{}, \\begin{figure}/\\begin{table}, and \\input{} block.\n"
+                "3. Do NOT alter the locked Chinese text. If connected via Paper Workbench MCP, write ONLY `rev_en` via `revision_propose_edit(item_id=..., rev_en=..., mark_en_synced=true)`."
             )
         elif task_type == "rebuttal":
             parts.append("## Rebuttal Task Context")
