@@ -108,6 +108,14 @@ namespace PaperWorkbenchDesktop
 
     internal sealed class MainForm : Form
     {
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        private const int DWMWA_BORDER_COLOR = 34;
+        private const int DWMWA_CAPTION_COLOR = 35;
+        private const int DWMWA_TEXT_COLOR = 36;
+
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
         private readonly WebView2 _webView;
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
         private readonly StringBuilder _stderrTail = new StringBuilder();
@@ -125,8 +133,8 @@ namespace PaperWorkbenchDesktop
             _smokeMode = smokeMode;
             _smokeLogPath = smokeLogPath;
 
-            Text = "Paper Workbench · 学术论文精修工作台";
-            BackColor = Color.FromArgb(238, 244, 253);
+            Text = "Paper Workbench";
+            BackColor = Color.FromArgb(245, 245, 247);
             StartPosition = FormStartPosition.CenterScreen;
             Size = new Size(1460, 920);
             MinimumSize = new Size(1024, 680);
@@ -140,11 +148,33 @@ namespace PaperWorkbenchDesktop
 
             _webView = new WebView2();
             _webView.Dock = DockStyle.Fill;
-            _webView.DefaultBackgroundColor = Color.FromArgb(238, 244, 253);
+            _webView.DefaultBackgroundColor = Color.FromArgb(245, 245, 247);
             Controls.Add(_webView);
 
             Shown += OnFormShown;
             FormClosing += OnFormClosing;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyPorcelainWindowChrome();
+        }
+
+        private void ApplyPorcelainWindowChrome()
+        {
+            try
+            {
+                int darkOff = 0;
+                int captionWhite = 0x00FFFFFF;   // #FFFFFF pure porcelain titlebar (overrides OS accent color)
+                int textInk = 0x001F1D1D;        // #1D1D1F titanium charcoal text & glyphs (BGR)
+                int borderHairline = 0x00EAE5E5; // #E5E5EA neutral silver hairline border (BGR)
+                DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkOff, sizeof(int));
+                DwmSetWindowAttribute(Handle, DWMWA_CAPTION_COLOR, ref captionWhite, sizeof(int));
+                DwmSetWindowAttribute(Handle, DWMWA_TEXT_COLOR, ref textInk, sizeof(int));
+                DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref borderHairline, sizeof(int));
+            }
+            catch { }
         }
 
         private async void OnFormShown(object sender, EventArgs e)
