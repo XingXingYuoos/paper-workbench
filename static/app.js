@@ -1987,9 +1987,6 @@
     const aiBar = isLocked
       ? ''
       : `<div class="fp-cell-bar"><button type="button" class="fp-cell-action" data-fp-fill="${escHtml(it.id)}" data-fp-fill-lang="${langKey}" title="将拟改内容填入右侧定稿">填入右栏</button></div>`;
-    const finalBar = isLocked
-      ? ''
-      : `<div class="fp-cell-bar"><button type="button" class="fp-cell-action" data-fp-start-edit="${escHtml(it.id)}" data-fp-edit-lang="${langKey}" title="原地编辑本段最终定稿">${ICON_EDIT}<span>编辑</span></button></div>`;
 
     return `
       <div class="fp-cols-grid">
@@ -2001,7 +1998,6 @@
           <div class="fp-prose">${dAi.revHtml || formatFragment(aiText, isEn)}</div>
         </div>
         <div class="fp-cell col-final${enCls}" data-fp-edit-cell="${escHtml(it.id)}" data-fp-edit-lang="${langKey}">
-          ${finalBar}
           <div class="fp-prose">${dFin.revHtml || formatFragment(finalText, isEn)}</div>
         </div>
       </div>
@@ -2142,24 +2138,24 @@
       return;
     }
     const curVal = langKey === 'en' ? st.rev_en : st.rev_zh;
+    const proseEl = cellEl.querySelector('.fp-prose');
+    const prevHeight = proseEl ? Math.max(96, proseEl.offsetHeight) : 120;
 
     cellEl.classList.add('is-editing');
-    cellEl.innerHTML = `
-      <div class="fp-edit-bar">
-        <span>正在编辑${langKey === 'en' ? '英文 LaTeX 译稿' : '中文最终定稿'} · 自动保存</span>
-        <span class="fp-edit-bar-btns">
-          <button type="button" class="btn btn-sm btn-subtle" data-fp-edit-copy="1">复制</button>
-          <button type="button" class="btn btn-sm btn-primary" data-fp-edit-done="1">完成 (Esc)</button>
-        </span>
-      </div>
-    `;
     const ta = document.createElement('textarea');
     ta.className = 'fp-inline-ta';
     if (langKey === 'en') { ta.lang = 'en'; ta.spellcheck = true; }
     ta.value = curVal;
-    cellEl.appendChild(ta);
+    ta.style.height = `${prevHeight}px`;
 
-    const resize = () => { ta.style.height = 'auto'; ta.style.height = `${Math.max(160, ta.scrollHeight + 12)}px`; };
+    if (proseEl) {
+      proseEl.replaceWith(ta);
+    } else {
+      cellEl.innerHTML = '';
+      cellEl.appendChild(ta);
+    }
+
+    const resize = () => { ta.style.height = 'auto'; ta.style.height = `${Math.max(prevHeight, ta.scrollHeight + 4)}px`; };
     resize();
     ta.focus();
 
@@ -2196,10 +2192,8 @@
       renderRevStats();
       if (scroller) scroller.scrollTop = savedTop;
     };
-    cellEl.querySelector('[data-fp-edit-copy]')?.addEventListener('mousedown', (ev) => { ev.preventDefault(); copyToClipboard(ta.value, '已复制当前编辑内容'); });
-    cellEl.querySelector('[data-fp-edit-done]')?.addEventListener('mousedown', (ev) => { ev.preventDefault(); closeEditor(); });
-    ta.addEventListener('blur', () => setTimeout(() => { if (!cellEl.contains(document.activeElement)) closeEditor(); }, 60));
-    ta.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); closeEditor(); } });
+    ta.addEventListener('blur', closeEditor);
+    ta.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ta.blur(); } });
   }
 
   function renderRevisionAll() {
@@ -4112,14 +4106,14 @@
       if (toStudio) {
         app.activeSection = 'all';
         setFullPaperMode(false, toStudio.dataset.fpToStudio);
+        return;
       }
-    });
-
-    // Double-click inside Final or EN Translation cell opens inline editor (only if unlocked!)
-    $('fp-sections-body').addEventListener('dblclick', (e) => {
-      if (e.target.closest('button, a, img, textarea')) return;
       const editCell = e.target.closest('[data-fp-edit-cell]');
-      if (editCell) openFullPaperInlineEditor(editCell);
+      if (editCell && !e.target.closest('button, a, img, textarea, .fp-trans-meta-bar')) {
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+        openFullPaperInlineEditor(editCell);
+      }
     });
 
     $('btn-studio-zh-lock').addEventListener('click', () => {

@@ -983,7 +983,8 @@ a:hover { text-decoration: underline; }
 }
 .fp-cell.col-orig { background: #fbfbfc; color: var(--ink-2); }
 .fp-cell.col-ai { background: var(--surface); }
-.fp-cell.col-final { background: var(--surface); }
+.fp-cell.col-final { background: var(--surface); cursor: text; }
+.fp-cell.col-final:hover { background: #fcfdff; }
 
 /* Clean Non-Colliding Cell Action Overlay (Zero Baseline Offset Across Columns) */
 .fp-cell-bar {
@@ -1023,39 +1024,30 @@ a:hover { text-decoration: underline; }
 .fp-cell-action.is-primary { background: var(--accent); border-color: var(--accent); color: #ffffff; opacity: 1; }
 .fp-cell-action.is-primary:hover { background: var(--accent-hover); }
 
-/* Active In-Place Editing State (Clean Micro-Toolbar, Zero Focus Glow) */
-.fp-cell.is-editing {
-  background: #f9fbfe;
-  box-shadow: inset 0 0 0 2px var(--accent);
+/* Seamless Air-Light In-Place Editing (Zero Banner Shift, Zero Double Outline) */
+.fp-cell.is-editing,
+.fp-trans-zh-col.is-editing,
+.fp-trans-en-col.is-editing {
+  background: #fafcff;
+  box-shadow: inset 0 0 0 1px rgba(0, 102, 204, 0.28);
 }
-.fp-edit-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
-  margin: -6px -8px 10px;
-  border-radius: 9px;
-  background: var(--accent-bg);
-  font-family: var(--font-sans);
-  font-size: 12px;
-  color: var(--accent-ink);
-  font-weight: 600;
-}
-.fp-edit-bar-btns { display: inline-flex; align-items: center; gap: 6px; }
 .fp-prose { white-space: pre-wrap; }
 .fp-inline-ta {
   display: block;
   width: 100%;
-  min-height: 160px;
-  padding: 4px 2px;
+  min-height: 120px;
+  padding: 0;
+  margin: 0;
   border: 0;
-  outline: none;
-  resize: vertical;
+  outline: none !important;
+  resize: none;
   background: transparent;
   font: inherit;
+  line-height: inherit;
   color: var(--ink-1);
 }
+.fp-inline-ta:focus,
+.fp-inline-ta:focus-visible { outline: none !important; }
 
 /* ============================================================================
    6. CHINESE FINALIZED LOCK STATE ("加一个锁，整体变暗，不能修改")
@@ -1118,10 +1110,7 @@ a:hover { text-decoration: underline; }
   line-height: 1.8;
   color: var(--ink-1);
   min-width: 0;
-}
-.fp-trans-en-col.is-editing {
-  background: #f9fbfe;
-  box-shadow: inset 0 0 0 2px var(--accent);
+  cursor: text;
 }
 .fp-trans-meta-bar {
   display: flex;
