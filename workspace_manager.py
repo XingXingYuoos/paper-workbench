@@ -197,6 +197,8 @@ class WorkspaceManager:
         name: str,
         venue: str = "LaTeX Manuscript",
         tex_path: str | None = None,
+        tex_content: str | None = None,
+        tex_filename: str = "main.tex",
         backend: str | None = None,
         project_ref: str | None = None,
         tex_file: str = "main.tex",
@@ -233,6 +235,13 @@ class WorkspaceManager:
                         granularity=granularity,
                         bind_local=True,
                         recursive=recursive,
+                    )
+                elif tex_content and tex_content.strip():
+                    store.import_from_tex_content(
+                        tex_content,
+                        filename=tex_filename or "main.tex",
+                        brand=clean_name,
+                        venue=clean_venue,
                     )
                 elif from_demo or True:
                     store.manuscript["brandName"] = clean_name

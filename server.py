@@ -330,6 +330,19 @@ def make_handler(
                     self._send_json({"ok": True, **manager.list_workspaces()})
                     return
 
+                if path == "/api/revision/stage":
+                    self._send_json({"ok": True, **store.get_workflow_summary()})
+                    return
+
+                if path == "/api/revision/local-requests":
+                    st_filter = (qs.get("status") or ["all"])[0]
+                    iid_filter = (qs.get("itemId") or [None])[0]
+                    self._send_json({
+                        "ok": True,
+                        "localRequests": store.list_local_requests(status=st_filter, item_id=iid_filter),
+                    })
+                    return
+
                 if path == "/api/mcp/info":
                     host = self.headers.get("Host") or "127.0.0.1:18092"
                     self._send_json({
@@ -557,6 +570,8 @@ def make_handler(
                         name=str(body.get("name") or ""),
                         venue=str(body.get("venue") or "LaTeX Manuscript"),
                         tex_path=body.get("texPath"),
+                        tex_content=body.get("texContent"),
+                        tex_filename=str(body.get("texFilename") or "main.tex"),
                         backend=body.get("backend"),
                         project_ref=body.get("projectRef"),
                         tex_file=str(body.get("texFile") or "main.tex"),
@@ -626,6 +641,39 @@ def make_handler(
                         status=body.get("status", "pending"),
                     )
                     self._send_json({"ok": True, "item": item, "bridge": store.get_bridge_map()})
+                    return
+                if path == "/api/revision/stage":
+                    res = store.set_workflow_stage(
+                        str(body.get("stage") or "macro"),
+                        lock_baseline=bool(body.get("lockBaseline", False)),
+                        baseline_label=str(body.get("baselineLabel") or ""),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/revision/local-requests":
+                    res = store.add_local_request(
+                        item_id=str(body["itemId"]),
+                        instruction=str(body.get("instruction") or ""),
+                        selected_text=str(body.get("selectedText") or ""),
+                        lang=str(body.get("lang") or "zh"),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/revision/local-requests/status":
+                    res = store.update_local_request_status(
+                        str(body["id"]),
+                        str(body.get("status") or "resolved"),
+                        resolution_note=body.get("resolutionNote"),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/revision/local-requests/delete":
+                    res = store.delete_local_request(str(body["id"]))
+                    self._send_json(res)
+                    return
+                if path == "/api/revision/submission-checklist":
+                    res = store.update_submission_checklist(body)
+                    self._send_json(res)
                     return
                 if path in ("/api/revision/import/backup", "/api/import/backup"):
                     self._send_json(store.import_revision_backup(body))
@@ -742,8 +790,13 @@ def make_handler(
                 if path == "/api/skills/compose":
                     task_type = str(body.get("taskType") or "revision")
                     ctx: dict[str, Any] = {}
-                    if task_type == "revision" and body.get("itemId"):
+                    if task_type in ("revision", "local_finetune", "translation") and body.get("itemId"):
                         it = store.revision_get_item(str(body["itemId"]))
+                        local_reqs = store.list_local_requests(status="all", item_id=it["id"])
+                        if body.get("requestId"):
+                            local_reqs = [r for r in local_reqs if r.get("id") == body["requestId"]]
+                        else:
+                            local_reqs = [r for r in local_reqs if r.get("status") != "resolved"]
                         ctx = {
                             "paperTitle": store.manuscript.get("paperTitle", ""),
                             "targetVenue": store.manuscript.get("targetVenue", ""),
@@ -755,6 +808,7 @@ def make_handler(
                             "orig_en": it.get("orig_en", ""),
                             "rev_en": it.get("effectiveRevEn", ""),
                             "ownerNote": it.get("state", {}).get("ownerNote", ""),
+                            "localRequests": local_reqs,
                         }
                     elif task_type == "rebuttal" and body.get("reviewerId"):
                         rv = store.rebuttal_get_reviewer(str(body["reviewerId"]))

@@ -39,6 +39,8 @@ from rebuttal_engine import (
 from skills_registry import SkillsRegistry
 
 VALID_REV_STATUSES = {"unchanged", "pending", "approved", "needs_work", "pushed"}
+VALID_WORKFLOW_STAGES = {"macro", "local", "translation"}
+VALID_LOCAL_REQ_STATUSES = {"open", "proposed", "resolved"}
 JOB_ID_RE = re.compile(r"^[a-f0-9]{32}$")
 
 
@@ -281,6 +283,15 @@ class WorkbenchStore:
             "updatedAt": utc_now(),
             "lastSyncedAt": "",
             "lastCompile": None,
+            "workflowStage": "macro",
+            "baselineSnapshot": None,
+            "localRequests": [],
+            "submissionChecklist": {
+                "terminologyChecked": False,
+                "citationsChecked": False,
+                "anonymizationChecked": False,
+                "numericAccuracyChecked": False,
+            },
             "items": {
                 it["id"]: self._default_rev_item_state(it)
                 for it in self.manuscript.get("items", [])
@@ -292,6 +303,29 @@ class WorkbenchStore:
     def _reconcile_rev_state_locked(self) -> None:
         items_map = self.rev_state.setdefault("items", {})
         changed = False
+        if self.rev_state.get("workflowStage") not in VALID_WORKFLOW_STAGES:
+            self.rev_state["workflowStage"] = "macro"
+            changed = True
+        if "baselineSnapshot" not in self.rev_state:
+            self.rev_state["baselineSnapshot"] = None
+            changed = True
+        if not isinstance(self.rev_state.get("localRequests"), list):
+            self.rev_state["localRequests"] = []
+            changed = True
+        default_chk = {
+            "terminologyChecked": False,
+            "citationsChecked": False,
+            "anonymizationChecked": False,
+            "numericAccuracyChecked": False,
+        }
+        if not isinstance(self.rev_state.get("submissionChecklist"), dict):
+            self.rev_state["submissionChecklist"] = default_chk
+            changed = True
+        else:
+            for ck, cv in default_chk.items():
+                if ck not in self.rev_state["submissionChecklist"]:
+                    self.rev_state["submissionChecklist"][ck] = cv
+                    changed = True
         for it in self.manuscript.get("items", []):
             iid = it["id"]
             if iid not in items_map:
@@ -480,6 +514,185 @@ class WorkbenchStore:
                     })
             return out
 
+    # ------------------------------------------------------------------
+    # Three-Stage Workflow: Macro -> Local Fine-Tuning -> Translation/Submit
+    # ------------------------------------------------------------------
+    def get_workflow_summary(self) -> dict[str, Any]:
+        with self._lock:
+            stage = self.rev_state.get("workflowStage", "macro")
+            snap = self.rev_state.get("baselineSnapshot")
+            reqs = list(self.rev_state.get("localRequests") or [])
+            items = self.manuscript.get("items", [])
+            st_map = self.rev_state.get("items", {})
+            anchors = self.rev_state.get("anchorStatus") or {}
+            compile_info = self.rev_state.get("lastCompile") or {}
+
+            zh_sync_cnt = sum(1 for it in items if st_map.get(it["id"], {}).get("zhNeedsEnSync"))
+            open_local = sum(1 for r in reqs if r.get("status") in ("open", "proposed"))
+            unpushed_approved = sum(1 for it in items if st_map.get(it["id"], {}).get("status") == "approved")
+            drifted = sum(1 for it in items if anchors.get(it["id"]) == "drifted")
+            compile_errors = compile_info.get("errorCount")
+
+            return {
+                "workflowStage": stage,
+                "baselineLockedAt": (snap or {}).get("lockedAt", ""),
+                "baselineLabel": (snap or {}).get("label", ""),
+                "localRequestCounts": {
+                    "total": len(reqs),
+                    "open": sum(1 for r in reqs if r.get("status") == "open"),
+                    "proposed": sum(1 for r in reqs if r.get("status") == "proposed"),
+                    "resolved": sum(1 for r in reqs if r.get("status") == "resolved"),
+                },
+                "submissionChecklist": dict(self.rev_state.get("submissionChecklist") or {}),
+                "readiness": {
+                    "zhNeedsEnSyncCount": zh_sync_cnt,
+                    "openLocalRequestCount": open_local,
+                    "unpushedApprovedCount": unpushed_approved,
+                    "driftedAnchorCount": drifted,
+                    "compileErrorCount": compile_errors,
+                    "hasCompiledPdf": self.latest_pdf_path.is_file(),
+                },
+            }
+
+    def set_workflow_stage(
+        self,
+        stage: str,
+        *,
+        lock_baseline: bool = False,
+        baseline_label: str = "",
+    ) -> dict[str, Any]:
+        clean = (stage or "").strip().lower()
+        if clean not in VALID_WORKFLOW_STAGES:
+            raise ValueError(f"无效论文阶段: {stage}（允许: macro, local, translation）")
+        with self._lock:
+            self.rev_state["workflowStage"] = clean
+            if lock_baseline or (clean == "local" and not self.rev_state.get("baselineSnapshot")):
+                snap_items: dict[str, dict[str, Any]] = {}
+                cur_items = self.rev_state.get("items", {})
+                for it in self.manuscript.get("items", []):
+                    iid = it["id"]
+                    rec = cur_items.get(iid, {})
+                    snap_items[iid] = {
+                        "rev_zh": rec.get("rev_zh") if rec.get("rev_zh") is not None else it.get("rev_zh", ""),
+                        "rev_en": rec.get("rev_en") if rec.get("rev_en") is not None else it.get("rev_en", ""),
+                        "status": rec.get("status", "unchanged"),
+                    }
+                self.rev_state["baselineSnapshot"] = {
+                    "lockedAt": utc_now(),
+                    "localTime": local_stamp(),
+                    "label": baseline_label.strip() or f"初版锁定 ({local_stamp()})",
+                    "items": snap_items,
+                }
+            self._save_rev_state_locked()
+            return {"ok": True, "revisionState": self.rev_state, "workflow": self.get_workflow_summary()}
+
+    def list_local_requests(
+        self,
+        *,
+        status: str | None = None,
+        item_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            reqs = list(self.rev_state.get("localRequests") or [])
+            items_by_id = {it["id"]: it for it in self.manuscript.get("items", [])}
+            cur_items = self.rev_state.get("items", {})
+            out: list[dict[str, Any]] = []
+            for r in reqs:
+                if status and status != "all" and r.get("status") != status:
+                    continue
+                if item_id and r.get("itemId") != item_id:
+                    continue
+                it = items_by_id.get(r.get("itemId"), {})
+                rec = cur_items.get(r.get("itemId"), {})
+                out.append({
+                    **r,
+                    "currentRevZh": rec.get("rev_zh") if rec.get("rev_zh") is not None else it.get("rev_zh", ""),
+                    "currentRevEn": rec.get("rev_en") if rec.get("rev_en") is not None else it.get("rev_en", ""),
+                })
+            return out
+
+    def add_local_request(
+        self,
+        *,
+        item_id: str,
+        instruction: str,
+        selected_text: str = "",
+        lang: str = "zh",
+    ) -> dict[str, Any]:
+        clean_inst = (instruction or "").strip()
+        if not clean_inst:
+            raise ValueError("请输入需要 AI 局部调整的具体要求。")
+        clean_lang = "en" if str(lang).strip().lower() == "en" else "zh"
+        with self._lock:
+            it = next((x for x in self.manuscript.get("items", []) if x["id"] == item_id), None)
+            if not it:
+                raise ValueError(f"未找到段落 ID: {item_id}")
+            reqs = self.rev_state.setdefault("localRequests", [])
+            next_num = 1
+            existing_ids = {r.get("id") for r in reqs}
+            while f"LOC-{next_num:02d}" in existing_ids:
+                next_num += 1
+            now = utc_now()
+            req_obj = {
+                "id": f"LOC-{next_num:02d}",
+                "itemId": item_id,
+                "itemCode": it.get("code", ""),
+                "itemTitle": it.get("title", ""),
+                "lang": clean_lang,
+                "selectedText": (selected_text or "").strip()[:4000],
+                "instruction": clean_inst[:4000],
+                "status": "open",
+                "resolutionNote": "",
+                "createdAt": now,
+                "localTime": local_stamp(),
+                "updatedAt": now,
+            }
+            reqs.insert(0, req_obj)
+            if self.rev_state.get("workflowStage") == "macro" and not self.rev_state.get("baselineSnapshot"):
+                pass  # keep current stage unless user switches
+            self._save_rev_state_locked()
+            return {"ok": True, "request": req_obj, "localRequests": reqs}
+
+    def update_local_request_status(
+        self,
+        req_id: str,
+        status: str,
+        *,
+        resolution_note: str | None = None,
+    ) -> dict[str, Any]:
+        if status not in VALID_LOCAL_REQ_STATUSES:
+            raise ValueError(f"无效局部调整状态: {status}（允许: open, proposed, resolved）")
+        with self._lock:
+            reqs = self.rev_state.setdefault("localRequests", [])
+            target = next((r for r in reqs if r.get("id") == req_id), None)
+            if not target:
+                raise ValueError(f"未找到局部调整编号: {req_id}")
+            target["status"] = status
+            if resolution_note is not None:
+                target["resolutionNote"] = resolution_note.strip()[:2000]
+            target["updatedAt"] = utc_now()
+            self._save_rev_state_locked()
+            return {"ok": True, "request": target, "localRequests": reqs}
+
+    def delete_local_request(self, req_id: str) -> dict[str, Any]:
+        with self._lock:
+            reqs = self.rev_state.setdefault("localRequests", [])
+            before = len(reqs)
+            self.rev_state["localRequests"] = [r for r in reqs if r.get("id") != req_id]
+            if len(self.rev_state["localRequests"]) == before:
+                raise ValueError(f"未找到局部调整编号: {req_id}")
+            self._save_rev_state_locked()
+            return {"ok": True, "localRequests": self.rev_state["localRequests"]}
+
+    def update_submission_checklist(self, patch: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            chk = self.rev_state.setdefault("submissionChecklist", {})
+            for k in ("terminologyChecked", "citationsChecked", "anonymizationChecked", "numericAccuracyChecked"):
+                if k in patch:
+                    chk[k] = bool(patch[k])
+            self._save_rev_state_locked()
+            return {"ok": True, "submissionChecklist": chk, "workflow": self.get_workflow_summary()}
+
     def import_from_tex_file(
         self,
         tex_path: Path,
@@ -521,6 +734,39 @@ class WorkbenchStore:
             project_ref=str(src) if bind_local else None,
             local_dir=base_dir,
             local_file=src.name,
+        )
+
+    def import_from_tex_content(
+        self,
+        raw_tex: str,
+        *,
+        filename: str = "main.tex",
+        brand: str = "",
+        venue: str = "",
+    ) -> dict[str, Any]:
+        """Parse uploaded .tex text (Web browser fallback) and save into workspace Local TeX folder."""
+        from import_tex import parse_manuscript
+
+        clean_name = Path(filename or "main.tex").name or "main.tex"
+        if not clean_name.lower().endswith(".tex"):
+            clean_name += ".tex"
+        dest = self.data_dir / clean_name
+        dest.write_text(raw_tex, encoding="utf-8")
+        ms = parse_manuscript(
+            raw_tex,
+            brand_name=brand or Path(clean_name).stem or "MyPaper",
+            target_venue=venue or "LaTeX Manuscript",
+            tex_file=clean_name,
+            backend_hint="local",
+            project_ref=str(self.data_dir),
+        )
+        return self._apply_imported_manuscript(
+            ms,
+            raw_entry_tex=raw_tex,
+            backend_name="local",
+            project_ref=str(dest),
+            local_dir=self.data_dir,
+            local_file=clean_name,
         )
 
     def import_from_backend(

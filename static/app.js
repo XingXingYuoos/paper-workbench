@@ -84,6 +84,9 @@
     hubTab: 'mine',
     renamingWsId: '',
     freshDismissed: false,
+    showAllLocal: false,
+    pendingWebTexContent: '',
+    pendingWebTexFilename: '',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -213,6 +216,7 @@
     updateSegment($('lang-segment'), 'lang', app.revLang);
     $('tog-sync-scroll').setAttribute('aria-pressed', String(app.syncScroll));
     $('tog-sync-scroll').disabled = app.revView === 'stacked';
+    $('btn-open-browser').hidden = !hasDesktopHost();
   }
 
   function setAppMode(mode) {
@@ -771,8 +775,13 @@
     } else {
       ta.hidden = true;
       diffEl.hidden = false;
-      const baseRef = mode === 'vs-orig' ? origText : aiText;
-      const baseLabel = mode === 'vs-orig' ? '原稿' : 'AI 拟改';
+      const baseSnap = app.revState?.baselineSnapshot?.items?.[it.id];
+      let baseRef = mode === 'vs-orig' ? origText : aiText;
+      let baseLabel = mode === 'vs-orig' ? '原稿' : 'AI 拟改';
+      if (mode === 'vs-baseline' && baseSnap) {
+        baseRef = isEn ? (baseSnap.rev_en ?? origText) : (baseSnap.rev_zh ?? origText);
+        baseLabel = '锁定初版';
+      }
       const d = renderDiffViews(baseRef, finalText, isEn);
       if (d.identical) {
         diffEl.innerHTML = `<div class="unchanged-banner">当前最终定稿与「${baseLabel}」完全一致。点击上方「编辑」即可直接打磨内容。</div>`;
@@ -838,6 +847,7 @@
     const secObj = (app.manuscript.sections || []).find((s) => s.id === it.section);
 
     applyShellState();
+    renderWorkflowStage();
 
     $('ins-section').textContent = secObj ? (secObj.code === 'ABS' ? 'Abstract' : `${secObj.code}. ${secObj.title}`) : it.section;
     $('ins-code').textContent = it.code;
@@ -918,8 +928,126 @@
     $('btn-next').disabled = idx < 0 || idx >= visible.length - 1;
   }
 
+  function renderWorkflowStage() {
+    if (!app.revState) return;
+    const stage = app.revState.workflowStage || 'macro';
+    const snap = app.revState.baselineSnapshot;
+    const reqs = app.revState.localRequests || [];
+    const openReqs = reqs.filter((r) => r.status !== 'resolved');
+    const items = app.manuscript?.items || [];
+    const needSync = items.filter((it) => getRevItemState(it.id).zhNeedsEnSync);
+
+    for (const btn of $('stage-stepper').querySelectorAll('[data-stage]')) {
+      btn.setAttribute('aria-selected', String(btn.dataset.stage === stage));
+    }
+
+    const localBadge = $('stage-local-badge');
+    localBadge.hidden = openReqs.length === 0;
+    localBadge.textContent = String(openReqs.length);
+
+    const transBadge = $('stage-trans-badge');
+    transBadge.hidden = needSync.length === 0;
+    transBadge.textContent = String(needSync.length);
+
+    const lockPill = $('baseline-lock-pill');
+    if (snap?.lockedAt) {
+      lockPill.hidden = false;
+      lockPill.textContent = `✓ ${snap.label || '已锁初版'}`;
+    } else {
+      lockPill.hidden = true;
+    }
+
+    $('btn-zh-vs-baseline').hidden = !snap;
+    $('btn-en-vs-baseline').hidden = !snap;
+
+    $('btn-lock-baseline').hidden = stage !== 'macro';
+    $('btn-copy-local-queue').hidden = stage !== 'local';
+    $('btn-enter-translation').hidden = stage !== 'local';
+    $('btn-copy-trans-queue').hidden = stage !== 'translation';
+    $('btn-stage-push').hidden = stage !== 'translation';
+
+    // Stage 2 Local Fine-Tuning Panel (always shown in stage 'local', or when active paragraph has open requests)
+    const curReqs = reqs.filter((r) => r.itemId === app.activeId);
+    $('local-finetune-panel').hidden = stage !== 'local' && !curReqs.some((r) => r.status !== 'resolved');
+    const shownReqs = app.showAllLocal ? reqs : curReqs;
+    $('btn-toggle-all-local').setAttribute('aria-pressed', String(app.showAllLocal));
+    $('btn-toggle-all-local').textContent = app.showAllLocal ? '仅看本段' : `显示全篇队列 (${reqs.length})`;
+    $('local-scope-summary').textContent = app.showAllLocal
+      ? `全篇共 ${openReqs.length} 条待调 / ${reqs.length} 条`
+      : `本段 ${curReqs.filter((r) => r.status !== 'resolved').length} 条待调`;
+
+    const reqList = $('local-req-list');
+    if (!shownReqs.length) {
+      reqList.innerHTML = `<div class="muted">暂无局部调整指令。可在下方框选想微调的词句点击「🎯 抓取选中文本」，或直接输入要求发给 AI。</div>`;
+    } else {
+      reqList.innerHTML = shownReqs.map((r) => {
+        const stLabel = r.status === 'resolved' ? '已完成' : (r.status === 'proposed' ? 'AI 已提案' : '待 AI 微调');
+        const stCls = r.status === 'resolved' ? 'status-approved' : (r.status === 'proposed' ? 'status-pushed' : 'status-needs_work');
+        return `
+          <div class="local-req-card ${r.status === 'resolved' ? 'is-resolved' : ''}">
+            <div class="local-req-main">
+              <div class="local-req-top">
+                <strong>${escHtml(r.id)}</strong>
+                <span class="skill-badge">${escHtml(r.itemCode || r.itemId)}</span>
+                <span class="skill-badge">${r.lang === 'en' ? 'EN' : 'ZH'}</span>
+                <span class="status-pill ${stCls}">${stLabel}</span>
+                <span class="muted">${escHtml(r.localTime || '')}</span>
+              </div>
+              ${r.selectedText ? `<div class="local-req-span">“${escHtml(r.selectedText)}”</div>` : ''}
+              <div>${escHtml(r.instruction)}</div>
+            </div>
+            <div class="local-req-actions">
+              ${app.showAllLocal && r.itemId !== app.activeId ? `<button type="button" class="btn btn-sm btn-quiet" data-loc-jump="${escHtml(r.itemId)}">定位</button>` : ''}
+              <button type="button" class="btn btn-sm btn-subtle" data-loc-prompt="${escHtml(r.id)}" data-loc-item="${escHtml(r.itemId)}">复制给 AI</button>
+              <button type="button" class="btn btn-sm btn-quiet" data-loc-toggle="${escHtml(r.id)}" data-loc-next="${r.status === 'resolved' ? 'open' : 'resolved'}">${r.status === 'resolved' ? '重开' : '标为完成'}</button>
+              <button type="button" class="btn btn-sm btn-quiet" style="color:var(--al-red)" data-loc-del="${escHtml(r.id)}">删</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // Stage 3 Translation & Submission Panel
+    $('translation-stage-panel').hidden = stage !== 'translation';
+    if (stage === 'translation') {
+      const anchors = app.revState.anchorStatus || {};
+      const drifted = items.filter((it) => anchors[it.id] === 'drifted').length;
+      const unpushed = items.filter((it) => getRevItemState(it.id).status === 'approved').length;
+      const comp = app.revState.lastCompile;
+      const compErr = comp ? (comp.errorCount || 0) : null;
+      $('trans-readiness-metrics').innerHTML = `
+        <span class="trans-metric-pill ${needSync.length ? 'warn' : 'ok'}">待译同步：${needSync.length} 段</span>
+        <span class="trans-metric-pill ${openReqs.length ? 'warn' : 'ok'}">未结局部调：${openReqs.length} 条</span>
+        <span class="trans-metric-pill ${unpushed ? 'warn' : 'ok'}">已确认待推送：${unpushed} 段</span>
+        <span class="trans-metric-pill ${drifted ? 'warn' : 'ok'}">锚点漂移：${drifted}</span>
+        <span class="trans-metric-pill ${compErr === 0 ? 'ok' : (compErr ? 'warn' : '')}">编译：${comp ? `${compErr} 报错 / ${comp.pages ?? '?'} 页` : '未编译'}</span>
+      `;
+      $('trans-queue-mini').innerHTML = needSync.length
+        ? needSync.map((it) => `
+            <div class="trans-mini-row">
+              <span><strong>${escHtml(it.code)}</strong> · ${escHtml(it.title)}</span>
+              <span>
+                <button type="button" class="btn btn-sm btn-quiet" data-trans-jump="${escHtml(it.id)}">定位</button>
+                <button type="button" class="btn btn-sm btn-subtle" data-trans-prompt="${escHtml(it.id)}">复制翻译指令</button>
+              </span>
+            </div>
+          `).join('')
+        : `<div class="muted">✓ 全部已改中文均已对齐英文 LaTeX，可直接推送并编译终稿。</div>`;
+
+      const chk = app.revState.submissionChecklist || {};
+      let doneCnt = 0;
+      for (const inp of $('submission-checklist').querySelectorAll('input[data-sub-chk]')) {
+        const val = Boolean(chk[inp.dataset.subChk]);
+        inp.checked = val;
+        if (val) doneCnt++;
+      }
+      $('trans-chk-progress').textContent = `${doneCnt} / 4`;
+    }
+  }
+
   function renderRevisionAll() {
     renderRevStats();
+    renderWorkflowStage();
     renderRevSections();
     renderRevOutline();
     renderRevInspector();
@@ -1792,10 +1920,10 @@
     showToast(`已启用 ${app.activeSkills.length} 个 Skill（MCP 与 Codex 实时生效）✓`);
   }
 
-  async function copyComposedSkillPrompt(taskType) {
-    const body = { taskType };
-    if (taskType === 'revision') body.itemId = app.activeId;
-    else if (taskType === 'rebuttal') body.reviewerId = app.rebState.activeReviewer;
+  async function copyComposedSkillPrompt(taskType, extra = {}) {
+    const body = { taskType, ...extra };
+    if (['revision', 'local_finetune', 'translation'].includes(taskType) && !body.itemId) body.itemId = app.activeId;
+    else if (taskType === 'rebuttal' && !body.reviewerId) body.reviewerId = app.rebState.activeReviewer;
     try {
       const res = await fetch('/api/skills/compose', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const data = await res.json();
@@ -1804,6 +1932,42 @@
     } catch (err) {
       showToast(`生成提示词失败：${err.message}`, 3500);
     }
+  }
+
+  async function setPaperStage(stage, opts = {}) {
+    try {
+      const res = await fetch('/api/revision/stage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stage, lockBaseline: Boolean(opts.lockBaseline), baselineLabel: opts.baselineLabel || '' }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '阶段切换失败');
+      app.revState = data.revisionState;
+      renderRevisionAll();
+      const names = { macro: '阶段 1 · AI 大调整', local: '阶段 2 · 局部微调', translation: '阶段 3 · 翻译投稿' };
+      showToast(opts.lockBaseline ? `已锁定初版快照并进入${names[stage] || stage} ✓` : `已切换至${names[stage] || stage} ✓`, 3000);
+    } catch (err) {
+      showToast(err.message, 3600);
+    }
+  }
+
+  function captureEditorOrProseSelection() {
+    for (const [elId, lang] of [['zh-inline-editor', 'zh'], ['en-inline-editor', 'en']]) {
+      const ta = $(elId);
+      if (ta && !ta.hidden && typeof ta.selectionStart === 'number' && ta.selectionEnd > ta.selectionStart) {
+        const txt = ta.value.slice(ta.selectionStart, ta.selectionEnd).trim();
+        if (txt) return { text: txt, lang };
+      }
+    }
+    const sel = window.getSelection();
+    const s = sel ? sel.toString().trim() : '';
+    if (s) {
+      const node = sel.anchorNode && sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
+      const inEn = Boolean(node && node.closest('#en-studio'));
+      return { text: s, lang: inEn ? 'en' : 'zh' };
+    }
+    return null;
   }
 
   function renderIssuesDialog() {
@@ -2170,14 +2334,28 @@
     $('btn-ws-pick-tex').addEventListener('click', async () => {
       const r = await callDesktopHost('pickTexFile');
       if (r.ok && r.path) {
+        app.pendingWebTexContent = '';
+        app.pendingWebTexFilename = '';
         $('ws-new-tex-path').value = r.path;
         if (!$('ws-new-name').value.trim()) {
           const parts = r.path.replace(/\\/g, '/').split('/');
           $('ws-new-name').value = parts.length >= 2 ? parts[parts.length - 2] : 'MyPaper';
         }
       } else if (r.unsupported) {
-        showToast('提示：在桌面客户端内可弹出系统文件选择器；浏览器模式下请直接粘贴本机 .tex 路径', 3600);
+        $('ws-web-tex-file').click();
       }
+    });
+    $('ws-web-tex-file').addEventListener('change', async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = '';
+      if (!f) return;
+      app.pendingWebTexContent = await f.text();
+      app.pendingWebTexFilename = f.name;
+      $('ws-new-tex-path').value = `[网页已选文件] ${f.name}`;
+      if (!$('ws-new-name').value.trim()) {
+        $('ws-new-name').value = f.name.replace(/\.tex$/i, '') || 'MyPaper';
+      }
+      showToast(`已读取 ${f.name}，点击「创建并打开工作区」即可导入 ✓`);
     });
     $('btn-backend-pick-local').addEventListener('click', async () => {
       const r = await callDesktopHost('pickTexFile');
@@ -2188,13 +2366,17 @@
     $('btn-ws-create').addEventListener('click', async () => {
       const name = $('ws-new-name').value.trim();
       if (!name) return showToast('请输入论文名称');
+      const rawPath = $('ws-new-tex-path').value.trim();
+      const isWebPicked = Boolean(app.pendingWebTexContent && rawPath.startsWith('[网页已选文件]'));
       try {
         const res = await fetch('/api/workspaces/create', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             name,
             venue: $('ws-new-venue').value.trim() || 'LaTeX Manuscript',
-            texPath: $('ws-new-tex-path').value.trim() || null,
+            texPath: isWebPicked ? null : (rawPath || null),
+            texContent: isWebPicked ? app.pendingWebTexContent : null,
+            texFilename: isWebPicked ? (app.pendingWebTexFilename || 'main.tex') : 'main.tex',
             granularity: $('ws-new-granularity').value,
             recursive: $('ws-new-recursive').checked,
           }),
@@ -2202,6 +2384,7 @@
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || '创建失败');
         $('ws-new-name').value = ''; $('ws-new-tex-path').value = '';
+        app.pendingWebTexContent = ''; app.pendingWebTexFilename = '';
         app.freshDismissed = false;
         applyBootstrapPayload(data);
         renderWorkspacesDialog();
@@ -2373,6 +2556,134 @@
         if (!res.ok || !data.ok) throw new Error(data.error || '回复失败');
         showToast('评论回复已提交 ✓'); await loadComments();
       } catch (err) { showToast(`回复失败：${err.message}`, 3600); } finally { btn.disabled = false; }
+    });
+
+    // Desktop <-> Web Live Bridge & 3-Stage Paper Workflow
+    $('btn-open-browser').addEventListener('click', () => {
+      callDesktopHost('openExternal', { url: window.location.origin });
+    });
+
+    $('stage-stepper').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-stage]');
+      if (btn) setPaperStage(btn.dataset.stage, { lockBaseline: btn.dataset.stage === 'local' && !app.revState?.baselineSnapshot });
+    });
+    $('btn-lock-baseline').addEventListener('click', () => setPaperStage('local', { lockBaseline: true }));
+    $('btn-enter-translation').addEventListener('click', () => setPaperStage('translation'));
+    $('btn-stage-push').addEventListener('click', openPushDialog);
+
+    $('btn-copy-local-queue').addEventListener('click', () => {
+      const openReqs = (app.revState?.localRequests || []).filter((r) => r.status !== 'resolved');
+      if (!openReqs.length) return showToast('当前没有待处理的局部微调指令');
+      const lines = openReqs.map((r) => `- [${r.id}] 段落 ${r.itemCode} (${r.itemId}, ${r.lang.toUpperCase()}): ${r.instruction}${r.selectedText ? ` | 指定片段: "${r.selectedText}"` : ''}`);
+      const sk = app.activeSkills.length ? `，严格遵守已启用的 Skills（${app.activeSkills.join(', ')}）` : '';
+      copyToClipboard(
+        `请通过 Paper Workbench MCP 读取 revision_list_local_requests 中的局部微调队列${sk}。注意：本稿已锁定初版，请仅修改下列指定片段，保持其余句子原样不变；改完后调用 revision_propose_edit 与 revision_resolve_local_request：\n\n${lines.join('\n')}`,
+        `已复制 ${openReqs.length} 条局部微调指令给 AI ✓`,
+      );
+    });
+
+    $('btn-copy-trans-queue').addEventListener('click', () => {
+      const list = (app.manuscript?.items || []).filter((it) => getRevItemState(it.id).zhNeedsEnSync);
+      const codes = list.map((it) => `${it.code}(${it.id})`).join('、');
+      const sk = app.activeSkills.length ? `，严格遵守已启用的 Skills（${app.activeSkills.join(', ')}）` : '';
+      copyToClipboard(
+        list.length
+          ? `【阶段 3 · 翻译投稿同步】请通过 Paper Workbench MCP 读取 revision_list_zh_sync_queue（${codes}）${sk}，忠实翻译为出版级英文 LaTeX，保留全部引用键与公式，并调用 revision_propose_edit(mark_en_synced=true) 写回。`
+          : `【阶段 3 · 翻译投稿核验】请通过 Paper Workbench MCP 逐段核查 revision_list_items 中英文 LaTeX 的学术表述、数字口径与引用完整性${sk}。`,
+        '已复制阶段 3 翻译投稿指令 ✓',
+      );
+    });
+
+    $('btn-capture-selection').addEventListener('click', () => {
+      const cap = captureEditorOrProseSelection();
+      if (!cap) return showToast('请先在下方任意栏中用鼠标框选需要调整的词句');
+      $('local-req-span').value = cap.text;
+      $('local-req-lang').value = cap.lang;
+      $('local-req-instruction').focus();
+      showToast('已抓取选中文本，请输入要调整的具体要求 ✓');
+    });
+
+    $('btn-toggle-all-local').addEventListener('click', () => {
+      app.showAllLocal = !app.showAllLocal;
+      renderWorkflowStage();
+    });
+
+    $('btn-add-local-req').addEventListener('click', async () => {
+      if (!app.activeId) return;
+      const inst = $('local-req-instruction').value.trim();
+      if (!inst) return showToast('请填写局部调整要求');
+      try {
+        const res = await fetch('/api/revision/local-requests', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            itemId: app.activeId,
+            lang: $('local-req-lang').value,
+            selectedText: $('local-req-span').value.trim(),
+            instruction: inst,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '添加失败');
+        app.revState.localRequests = data.localRequests;
+        $('local-req-span').value = '';
+        $('local-req-instruction').value = '';
+        renderWorkflowStage();
+        showToast(`已加入局部微调队列：${data.request.id} ✓`);
+      } catch (err) {
+        showToast(err.message, 3400);
+      }
+    });
+
+    $('local-req-list').addEventListener('click', async (e) => {
+      const jmp = e.target.closest('[data-loc-jump]');
+      if (jmp) { jumpToRevisionItem(jmp.dataset.locJump); return; }
+      const prm = e.target.closest('[data-loc-prompt]');
+      if (prm) { copyComposedSkillPrompt('local_finetune', { itemId: prm.dataset.locItem, requestId: prm.dataset.locPrompt }); return; }
+      const tog = e.target.closest('[data-loc-toggle]');
+      if (tog) {
+        const res = await fetch('/api/revision/local-requests/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: tog.dataset.locToggle, status: tog.dataset.locNext }),
+        });
+        const data = await res.json();
+        if (data.ok) { app.revState.localRequests = data.localRequests; renderWorkflowStage(); }
+        return;
+      }
+      const del = e.target.closest('[data-loc-del]');
+      if (del) {
+        const res = await fetch('/api/revision/local-requests/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: del.dataset.locDel }),
+        });
+        const data = await res.json();
+        if (data.ok) { app.revState.localRequests = data.localRequests; renderWorkflowStage(); showToast('已移除局部调整指令'); }
+      }
+    });
+
+    $('btn-trans-open-sync').addEventListener('click', () => $('btn-zh-sync-list').click());
+    $('trans-queue-mini').addEventListener('click', (e) => {
+      const jmp = e.target.closest('[data-trans-jump]');
+      if (jmp) { jumpToRevisionItem(jmp.dataset.transJump); return; }
+      const prm = e.target.closest('[data-trans-prompt]');
+      if (prm) { copyComposedSkillPrompt('translation', { itemId: prm.dataset.transPrompt }); }
+    });
+    $('submission-checklist').addEventListener('change', async (e) => {
+      const inp = e.target.closest('input[data-sub-chk]');
+      if (!inp) return;
+      const patch = { [inp.dataset.subChk]: inp.checked };
+      const res = await fetch('/api/revision/submission-checklist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        app.revState.submissionChecklist = data.submissionChecklist;
+        renderWorkflowStage();
+      }
     });
 
     // Revision Studio Navigation & Three-Pane Controls

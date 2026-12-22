@@ -133,6 +133,39 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
         {},
     ),
     _tool(
+        "revision_get_workflow_stage",
+        "Get current 3-stage paper workflow status ('macro' | 'local' | 'translation'), baseline lock timestamp, local fine-tuning counts, and submission readiness.",
+        {},
+    ),
+    _tool(
+        "revision_set_workflow_stage",
+        "Switch paper workflow stage ('macro' -> 'local' -> 'translation'), optionally locking the Stage-1 baseline snapshot.",
+        {
+            "stage": {"type": "string", "enum": ["macro", "local", "translation"]},
+            "lock_baseline": {"type": "boolean", "default": False},
+            "baseline_label": {"type": "string"},
+        },
+        required=["stage"],
+    ),
+    _tool(
+        "revision_list_local_requests",
+        "List targeted Stage-2 local fine-tuning instructions marked by the author (exact selected span + localized edit request).",
+        {
+            "status": {"type": "string", "enum": ["all", "open", "proposed", "resolved"], "default": "open"},
+            "item_id": {"type": "string"},
+        },
+    ),
+    _tool(
+        "revision_resolve_local_request",
+        "Update a Stage-2 local fine-tuning request status ('proposed' or 'resolved') after applying the localized edit.",
+        {
+            "request_id": {"type": "string"},
+            "status": {"type": "string", "enum": ["open", "proposed", "resolved"], "default": "proposed"},
+            "resolution_note": {"type": "string"},
+        },
+        required=["request_id", "status"],
+    ),
+    _tool(
         "revision_sync_from_latex",
         "Pull live .tex from the active LaTeX backend (TexLite / Overleaf / Local) and verify paragraph anchors.",
         {
@@ -338,6 +371,12 @@ RESOURCES_LIST: list[dict[str, Any]] = [
         "mimeType": "application/json",
     },
     {
+        "uri": "workbench://revision/local-requests",
+        "name": "Stage-2 Local Fine-Tuning Queue",
+        "description": "Author-marked targeted local adjustment requests and exact spans.",
+        "mimeType": "application/json",
+    },
+    {
         "uri": "workbench://rebuttal/project",
         "name": "Rebuttal Reviewers & Drafts",
         "description": "Current Rebuttal Studio reviewers, comments, drafts, and linked revisions.",
@@ -455,6 +494,8 @@ class WorkbenchMCPServer:
             data = self.store.revision_list_items()
         elif uri == "workbench://revision/zh-sync-queue":
             data = self.store.revision_list_zh_sync_queue()
+        elif uri == "workbench://revision/local-requests":
+            data = self.store.list_local_requests(status="all")
         elif uri == "workbench://rebuttal/project":
             data = {
                 "project": self.store.reb_source["project"],
@@ -567,6 +608,25 @@ class WorkbenchMCPServer:
             )
         if name == "revision_list_zh_sync_queue":
             return s.revision_list_zh_sync_queue()
+        if name == "revision_get_workflow_stage":
+            return s.get_workflow_summary()
+        if name == "revision_set_workflow_stage":
+            return s.set_workflow_stage(
+                str(args["stage"]),
+                lock_baseline=bool(args.get("lock_baseline", False)),
+                baseline_label=str(args.get("baseline_label") or ""),
+            )
+        if name == "revision_list_local_requests":
+            return s.list_local_requests(
+                status=args.get("status", "open"),
+                item_id=args.get("item_id"),
+            )
+        if name == "revision_resolve_local_request":
+            return s.update_local_request_status(
+                str(args["request_id"]),
+                str(args["status"]),
+                resolution_note=args.get("resolution_note"),
+            )
         if name == "revision_sync_from_latex":
             return s.sync_from_latex(tex_file=args.get("tex_file"), project_ref=args.get("project_ref"))
         if name == "revision_push_to_latex":

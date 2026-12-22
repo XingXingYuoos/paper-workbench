@@ -397,6 +397,50 @@ class SkillsRegistry:
                 "Apply the active skills strictly without fabricating evidence or modifying citation keys. "
                 "Provide aligned revised Chinese and publication-ready English LaTeX for this paragraph."
             )
+        elif task_type == "local_finetune":
+            parts.append("## Stage 2 · Local Fine-Tuning Task (Locked Baseline)")
+            if ctx.get("paperTitle"):
+                parts.append(f"- Paper: {ctx['paperTitle']}")
+            if ctx.get("targetVenue"):
+                parts.append(f"- Target Venue: {ctx['targetVenue']}")
+            if ctx.get("code") or ctx.get("title"):
+                parts.append(f"- Paragraph: {ctx.get('code', '')} · {ctx.get('title', '')} (ID: {ctx.get('id', '')})")
+            reqs = ctx.get("localRequests") or []
+            if reqs:
+                parts.append("\n### Targeted Local Adjustment Requests")
+                for r in reqs:
+                    parts.append(f"- **[{r.get('id', '')}] ({r.get('lang', 'zh').upper()})** Instruction: {r.get('instruction', '')}")
+                    if r.get("selectedText"):
+                        parts.append(f"  - Exact Target Span: `{r['selectedText']}`")
+            if ctx.get("rev_zh"):
+                parts.append(f"\n### Locked Chinese Paragraph\n{ctx['rev_zh']}")
+            if ctx.get("rev_en"):
+                parts.append(f"\n### Locked English LaTeX\n```latex\n{ctx['rev_en']}\n```")
+            parts.append(
+                "\n## Strict Local-Scope Constraint\n"
+                "Do NOT rewrite surrounding sentences or alter overall structure. Modify ONLY the targeted local span(s) "
+                "to fulfill the instruction(s) above, keeping all other wording, numbers, and citation keys verbatim. "
+                "If editing via Paper Workbench MCP, update the paragraph via `revision_propose_edit` and call `revision_resolve_local_request`."
+            )
+        elif task_type == "translation":
+            parts.append("## Stage 3 · Final Translation & Submission Alignment Task")
+            if ctx.get("paperTitle"):
+                parts.append(f"- Paper: {ctx['paperTitle']}")
+            if ctx.get("targetVenue"):
+                parts.append(f"- Target Venue: {ctx['targetVenue']}")
+            if ctx.get("code") or ctx.get("title"):
+                parts.append(f"- Paragraph: {ctx.get('code', '')} · {ctx.get('title', '')} (ID: {ctx.get('id', '')})")
+            if ctx.get("rev_zh"):
+                parts.append(f"\n### Finalized Chinese Manuscript (Authoritative Content)\n{ctx['rev_zh']}")
+            if ctx.get("orig_en"):
+                parts.append(f"\n### Prior English LaTeX (Preserve Commands, Labels & Citations)\n```latex\n{ctx['orig_en']}\n```")
+            if ctx.get("rev_en") and ctx.get("rev_en") != ctx.get("orig_en"):
+                parts.append(f"\n### Current English Draft\n```latex\n{ctx['rev_en']}\n```")
+            parts.append(
+                "\n## Requested Output\n"
+                "Translate the finalized Chinese content into restrained, publication-grade English LaTeX obeying all Active Skills. "
+                "Keep every numeric value, experimental condition, LaTeX macro, and citation key accurate, then call `revision_propose_edit` with `mark_en_synced=true`."
+            )
         elif task_type == "rebuttal":
             parts.append("## Rebuttal Task Context")
             if ctx.get("reviewer"):

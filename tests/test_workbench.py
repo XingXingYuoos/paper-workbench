@@ -486,6 +486,7 @@ class PaperWorkbenchIntegrationTests(unittest.TestCase):
             "skills_list", "skills_get_active", "skills_set_active", "skills_read", "skills_compose_prompt",
             "revision_list_items", "revision_get_item", "revision_propose_edit", "revision_set_status",
             "revision_add_note", "revision_list_zh_sync_queue", "revision_sync_from_latex", "revision_push_to_latex",
+            "revision_get_workflow_stage", "revision_set_workflow_stage", "revision_list_local_requests", "revision_resolve_local_request",
             "rebuttal_list_reviewers", "rebuttal_get_reviewer", "rebuttal_upsert_comment", "rebuttal_update_draft",
             "rebuttal_save_consolidated", "rebuttal_check_char_limit", "rebuttal_link_revision",
             "latex_status", "latex_list_projects", "latex_read_file", "latex_patch_file", "latex_compile",
@@ -969,6 +970,149 @@ class PaperWorkbenchIntegrationTests(unittest.TestCase):
                 ol_srv.shutdown()
                 ol_srv.server_close()
                 ot.join(timeout=5)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=5)
+
+    # ------------------------------------------------------------------
+    # 15. Three-Stage Workflow (Macro -> Local -> Translation) & Web Upload
+    # ------------------------------------------------------------------
+    def test_15_three_stage_workflow_and_web_upload(self) -> None:
+        ws_root = self.tmp_dir / "ws-stages"
+        srv, _, _ = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspaces_root=ws_root,
+            preferred_backend="local",
+            include_user_home_skills=False,
+        )
+        port = srv.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            # 1) Create workspace via Web browser texContent upload fallback
+            sample_tex = (
+                "\\documentclass{article}\n"
+                "\\title{Stage Workflow Paper}\n"
+                "\\begin{document}\n"
+                "\\begin{abstract}\n"
+                "This abstract has enough characters to pass the parser threshold cleanly and accurately.\n"
+                "\\end{abstract}\n"
+                "\\end{document}\n"
+            )
+            code, created, _ = http_json(
+                f"{base}/api/workspaces/create",
+                method="POST",
+                body={
+                    "name": "StagePaper",
+                    "venue": "ICML 2027",
+                    "texContent": sample_tex,
+                    "texFilename": "uploaded_main.tex",
+                },
+            )
+            self.assertEqual(code, 200, created)
+            self.assertEqual(created["manuscript"]["texFile"], "uploaded_main.tex")
+            item_id = created["manuscript"]["items"][0]["id"]
+
+            # 2) Stage 1 -> Stage 2 (Lock baseline)
+            code, st2, _ = http_json(
+                f"{base}/api/revision/stage",
+                method="POST",
+                body={"stage": "local", "lockBaseline": True, "baselineLabel": "v1 Locked"},
+            )
+            self.assertEqual(code, 200, st2)
+            self.assertEqual(st2["workflow"]["workflowStage"], "local")
+            self.assertTrue(st2["revisionState"]["baselineSnapshot"]["lockedAt"])
+            self.assertIn(item_id, st2["revisionState"]["baselineSnapshot"]["items"])
+
+            # 3) Add targeted local adjustment request + compose local_finetune prompt
+            code, loc_res, _ = http_json(
+                f"{base}/api/revision/local-requests",
+                method="POST",
+                body={
+                    "itemId": item_id,
+                    "lang": "en",
+                    "selectedText": "pass the parser threshold cleanly",
+                    "instruction": "Tighten wording to academic prose.",
+                },
+            )
+            self.assertEqual(code, 200, loc_res)
+            req_id = loc_res["request"]["id"]
+
+            code, comp_loc, _ = http_json(
+                f"{base}/api/skills/compose",
+                method="POST",
+                body={"taskType": "local_finetune", "itemId": item_id, "requestId": req_id},
+            )
+            self.assertEqual(code, 200, comp_loc)
+            self.assertIn("Tighten wording to academic prose.", comp_loc["prompt"])
+            self.assertIn("pass the parser threshold cleanly", comp_loc["prompt"])
+
+            # 4) Inspect & resolve via MCP
+            code, mcp_list, _ = http_json(
+                f"{base}/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "tools/call",
+                    "params": {"name": "revision_list_local_requests", "arguments": {"status": "open"}},
+                },
+            )
+            self.assertEqual(code, 200)
+            listed = json.loads(mcp_list["result"]["content"][0]["text"])
+            self.assertEqual(len(listed), 1)
+            self.assertEqual(listed[0]["id"], req_id)
+
+            code, mcp_res, _ = http_json(
+                f"{base}/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "revision_resolve_local_request",
+                        "arguments": {"request_id": req_id, "status": "resolved", "resolution_note": "Applied."},
+                    },
+                },
+            )
+            self.assertEqual(code, 200)
+            self.assertFalse(mcp_res["result"].get("isError"), mcp_res)
+
+            # 5) Stage 3 (Translation & Submission) + checklist + MCP workflow summary
+            code, st3, _ = http_json(
+                f"{base}/api/revision/stage",
+                method="POST",
+                body={"stage": "translation"},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(st3["workflow"]["workflowStage"], "translation")
+
+            code, chk, _ = http_json(
+                f"{base}/api/revision/submission-checklist",
+                method="POST",
+                body={"terminologyChecked": True, "citationsChecked": True},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(chk["submissionChecklist"]["terminologyChecked"])
+
+            code, mcp_wf, _ = http_json(
+                f"{base}/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "tools/call",
+                    "params": {"name": "revision_get_workflow_stage", "arguments": {}},
+                },
+            )
+            self.assertEqual(code, 200)
+            wf = json.loads(mcp_wf["result"]["content"][0]["text"])
+            self.assertEqual(wf["workflowStage"], "translation")
+            self.assertEqual(wf["localRequestCounts"]["resolved"], 1)
         finally:
             srv.shutdown()
             srv.server_close()

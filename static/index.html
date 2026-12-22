@@ -118,6 +118,10 @@
 
       <div class="top-actions">
         <span class="save-status" id="save-status" role="status" aria-live="polite">正在连接…</span>
+        <button class="btn btn-quiet btn-sm" id="btn-open-browser" hidden title="在默认浏览器中打开当前工作台（网页版与客户端实时共享同一工作区）">
+          <svg class="icon" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M3.5 10h13M10 3a11 11 0 0 1 0 14M10 3a11 11 0 0 0 0 14"/></svg>
+          <span class="hide-md">网页版打开 ↗</span>
+        </button>
 
         <!-- Revision Mode Actions -->
         <div class="mode-actions" id="rev-top-actions">
@@ -191,6 +195,75 @@
     <!-- MODE 1: THREE-PANE PRECISION REVISION STUDIO                         -->
     <!-- ==================================================================== -->
     <div class="mode-view" id="view-revision">
+      <div class="stage-bar" id="stage-bar">
+        <div class="stage-stepper" id="stage-stepper" role="tablist" aria-label="论文修改三阶段">
+          <button type="button" class="stage-step" role="tab" data-stage="macro" aria-selected="true">
+            <span class="stage-num">1</span>
+            <span class="stage-copy">
+              <strong>AI 大调整</strong>
+              <small>确定初版前</small>
+            </span>
+          </button>
+          <span class="stage-arrow">›</span>
+          <button type="button" class="stage-step" role="tab" data-stage="local" aria-selected="false">
+            <span class="stage-num">2</span>
+            <span class="stage-copy">
+              <strong>局部微调</strong>
+              <small>划选发给 AI 精调</small>
+            </span>
+            <span class="stage-badge" id="stage-local-badge" hidden>0</span>
+          </button>
+          <span class="stage-arrow">›</span>
+          <button type="button" class="stage-step" role="tab" data-stage="translation" aria-selected="false">
+            <span class="stage-num">3</span>
+            <span class="stage-copy">
+              <strong>翻译投稿</strong>
+              <small>中英对齐与终审</small>
+            </span>
+            <span class="stage-badge amber" id="stage-trans-badge" hidden>0</span>
+          </button>
+        </div>
+        <div class="stage-actions">
+          <span class="baseline-pill" id="baseline-lock-pill" hidden></span>
+          <button type="button" class="btn btn-sm btn-primary" id="btn-lock-baseline" title="锁定当前各段内容为初版基准，进入局部微调阶段">🔒 锁定初版 → 进入局部微调</button>
+          <button type="button" class="btn btn-sm btn-subtle" id="btn-copy-local-queue" hidden title="复制全部局部微调指令给 AI（仅改指定处，不动初版结构）">复制全篇局部指令</button>
+          <button type="button" class="btn btn-sm btn-primary" id="btn-enter-translation" hidden title="局部调整已确认，进入翻译投稿终审">进入翻译投稿 →</button>
+          <button type="button" class="btn btn-sm btn-subtle" id="btn-copy-trans-queue" hidden title="复制所有待翻译同步段落给 AI 同步为英文 LaTeX">复制待译同步指令</button>
+          <button type="button" class="btn btn-sm btn-primary" id="btn-stage-push" hidden title="一键推送已确认译稿至 LaTeX 并编译终稿">推送并编译终稿</button>
+        </div>
+      </div>
+
+      <div class="translation-stage-panel" id="translation-stage-panel" hidden>
+        <div class="trans-panel-grid">
+          <div class="trans-card">
+            <div class="trans-card-head">
+              <div>
+                <div class="kicker">STAGE 3 · TRANSLATION &amp; SUBMISSION READINESS</div>
+                <h3>翻译同步与投稿就绪状态</h3>
+              </div>
+              <button type="button" class="btn btn-sm btn-quiet" id="btn-trans-open-sync">查看全部待译</button>
+            </div>
+            <div class="trans-metrics" id="trans-readiness-metrics"></div>
+            <div class="trans-queue-mini" id="trans-queue-mini"></div>
+          </div>
+          <div class="trans-card">
+            <div class="trans-card-head">
+              <div>
+                <div class="kicker">SUBMISSION CHECKLIST</div>
+                <h3>投稿前终审自检清单</h3>
+              </div>
+              <span class="muted" id="trans-chk-progress">0 / 4</span>
+            </div>
+            <div class="trans-checklist" id="submission-checklist">
+              <label class="opt-row"><input type="checkbox" data-sub-chk="terminologyChecked"><span><strong>术语与克制学术口吻一致</strong>（零自造黑话/夸大词汇）</span></label>
+              <label class="opt-row"><input type="checkbox" data-sub-chk="citationsChecked"><span><strong>引用键、图表与交叉引用编号核验通过</strong></span></label>
+              <label class="opt-row"><input type="checkbox" data-sub-chk="anonymizationChecked"><span><strong>双盲/伦理与隐私边界检查通过</strong>（无机构/姓名泄漏）</span></label>
+              <label class="opt-row"><input type="checkbox" data-sub-chk="numericAccuracyChecked"><span><strong>实验指标、消融数值与表格口径完全对齐</strong></span></label>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="section-bar">
         <nav class="section-nav" id="section-nav" role="tablist" aria-label="论文目录"></nav>
         <div class="overall-progress">
@@ -319,6 +392,33 @@
                 <button type="button" class="btn btn-sm btn-quiet" id="btn-fresh-dismiss">知道了</button>
               </div>
             </div>
+
+            <!-- STAGE 2: TARGETED LOCAL FINE-TUNING COMPOSER & QUEUE -->
+            <section class="local-finetune-panel" id="local-finetune-panel" hidden>
+              <div class="local-panel-head">
+                <div class="local-panel-title">
+                  <span class="lang-tag tag-blue">STAGE 2 · 局部微调</span>
+                  <strong>划选内容发给 AI 局部调整（保留初版其余句子不变）</strong>
+                  <span class="muted" id="local-scope-summary"></span>
+                </div>
+                <div class="local-panel-head-actions">
+                  <button type="button" class="btn btn-sm btn-subtle" id="btn-capture-selection" title="抓取你在下方任意一栏中用鼠标框选的文字作为局部调整目标">🎯 抓取选中文本</button>
+                  <button type="button" class="btn btn-sm btn-quiet" id="btn-toggle-all-local" aria-pressed="false">显示全篇队列</button>
+                </div>
+              </div>
+              <div class="local-composer">
+                <div class="local-composer-row">
+                  <select id="local-req-lang" class="local-lang-select" aria-label="目标语言">
+                    <option value="zh" selected>中文定稿</option>
+                    <option value="en">英文 LaTeX</option>
+                  </select>
+                  <input id="local-req-span" type="text" class="local-input-span" placeholder="待调片段（可先在下方框选文本点「抓取」，或留空整段局部调）">
+                  <input id="local-req-instruction" type="text" class="local-input-inst" placeholder="告诉 AI 这里具体怎么局部调整（如：临床动机改得更克制，不动数据）…">
+                  <button type="button" class="btn btn-sm btn-primary" id="btn-add-local-req">＋ 加入微调队列</button>
+                </div>
+              </div>
+              <div class="local-req-list" id="local-req-list"></div>
+            </section>
             <div class="diff-canvas" id="diff-canvas">
               <!-- ==================== BLOCK 1: CHINESE THREE-PANE STUDIO ==================== -->
               <section class="lang-block zh-studio" id="zh-studio">
@@ -395,6 +495,7 @@
                           <button data-fmode="edit" aria-pressed="true">编辑</button>
                           <button data-fmode="vs-orig" aria-pressed="false" title="查看我的定稿相对原稿的红/粗差异">比原稿</button>
                           <button data-fmode="vs-ai" aria-pressed="false" title="查看我的定稿相对 AI 拟改的微调之处">比 AI</button>
+                          <button data-fmode="vs-baseline" id="btn-zh-vs-baseline" aria-pressed="false" hidden title="查看相对 Stage-1 锁定初版的局部微调差异">比初版</button>
                         </div>
                         <button class="pane-mini-btn" id="btn-zh-undo" hidden title="撤销上一次段落或整节采用操作">撤销</button>
                         <button class="pane-mini-btn" id="btn-copy-zh" title="复制最终定稿中文">复制</button>
@@ -474,6 +575,7 @@
                           <button data-fmode="edit" aria-pressed="true">编辑</button>
                           <button data-fmode="vs-orig" aria-pressed="false" title="查看最终 LaTeX 相对原稿的差异">比原稿</button>
                           <button data-fmode="vs-ai" aria-pressed="false" title="查看最终 LaTeX 相对 AI 拟改的微调">比 AI</button>
+                          <button data-fmode="vs-baseline" id="btn-en-vs-baseline" aria-pressed="false" hidden title="查看相对 Stage-1 锁定初版的英文微调差异">比初版</button>
                         </div>
                         <button class="pane-mini-btn" id="btn-en-undo" hidden title="撤销上一次英文采用操作">撤销</button>
                         <button class="pane-mini-btn" id="btn-copy-en" title="复制最终 LaTeX 源码">复制</button>
@@ -841,6 +943,7 @@
           <div class="inline-field-row">
             <input id="ws-new-tex-path" placeholder="例如 /path/to/MyPaper/main.tex">
             <button type="button" class="btn btn-subtle btn-sm" id="btn-ws-pick-tex">选择 .tex 文件…</button>
+            <input type="file" id="ws-web-tex-file" accept=".tex" hidden>
           </div>
         </label>
         <label class="opt-row">
