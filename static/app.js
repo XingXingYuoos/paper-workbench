@@ -53,7 +53,7 @@
     revFilter: 'all',
     revLang: readPref('pw:revLang', 'both'),
     revView: readPref('pw:revView', 'tri'), // tri | inline | side | stacked
-    finalMode: { zh: 'edit', en: 'edit' }, // edit | vs-orig | vs-ai
+    finalMode: { zh: 'preview', en: 'preview' }, // preview | edit | vs-orig | vs-ai | vs-baseline
     syncScroll: readPref('pw:syncScroll', '1') !== '0',
     showStrike: false,
     showTint: true,
@@ -85,6 +85,7 @@
     renamingWsId: '',
     freshDismissed: false,
     showAllLocal: false,
+    transPanelOpen: false,
     pendingWebTexContent: '',
     pendingWebTexFilename: '',
   };
@@ -482,16 +483,30 @@
 
   function renderDiffViews(orig, rev, isEn) {
     const ops = diffText(orig, rev, isEn);
+    let origHtml = '';
+    let revHtml = '';
     let inlineHtml = '';
     let delChars = 0;
     let addChars = 0;
     for (const op of ops) {
       const f = formatFragment(op.text, isEn);
-      if (op.type === 'eq') inlineHtml += f;
-      else if (op.type === 'del') { delChars += op.text.trim().length; inlineHtml += `<span class="diff-del">${f}</span>`; }
-      else if (op.type === 'add') { addChars += op.text.trim().length; inlineHtml += `<strong class="diff-add">${f}</strong>`; }
+      if (op.type === 'eq') {
+        origHtml += f;
+        revHtml += f;
+        inlineHtml += f;
+      } else if (op.type === 'del') {
+        delChars += op.text.trim().length;
+        const w = `<span class="diff-del">${f}</span>`;
+        origHtml += w;
+        inlineHtml += w;
+      } else if (op.type === 'add') {
+        addChars += op.text.trim().length;
+        const w = `<strong class="diff-add">${f}</strong>`;
+        revHtml += w;
+        inlineHtml += w;
+      }
     }
-    return { ops, inlineHtml, delChars, addChars, identical: delChars === 0 && addChars === 0 };
+    return { ops, origHtml, revHtml, inlineHtml, delChars, addChars, identical: delChars === 0 && addChars === 0 };
   }
 
   const splitParagraphs = (text) => String(text || '').replace(/\r\n/g, '\n').split(/\n\s*\n/);
@@ -771,10 +786,45 @@
     if (mode === 'edit') {
       ta.hidden = false;
       diffEl.hidden = true;
+      diffEl.classList.remove('is-clickable-preview');
       autoResizePaneTextarea(ta);
+    } else if (mode === 'preview') {
+      ta.hidden = true;
+      diffEl.hidden = false;
+      diffEl.classList.add('is-clickable-preview');
+      diffEl.title = '蓝色标出相对原稿新增或修改的内容；双击文字可立即编辑';
+      const baseSnap = app.revState?.baselineSnapshot?.items?.[it.id];
+      let refBase = origText;
+      let refName = '原稿';
+      if (origText.trim() === finalText.trim() && baseSnap) {
+        const snapTxt = isEn ? (baseSnap.rev_en ?? origText) : (baseSnap.rev_zh ?? origText);
+        if (snapTxt.trim() !== finalText.trim()) { refBase = snapTxt; refName = '锁定初版'; }
+      }
+      const d = renderDiffViews(refBase, finalText, isEn);
+      if (d.identical) {
+        diffEl.innerHTML = `
+          <div class="final-diff-meta">
+            <span>与${refName}一致</span>
+            <span class="preview-edit-hint" data-switch-edit="${langKey}">双击或点此编辑 ✎</span>
+          </div>
+          <div class="final-diff-body">${formatFragment(finalText, isEn)}</div>
+        `;
+      } else {
+        diffEl.innerHTML = `
+          <div class="final-diff-meta">
+            <span>相对${refName}：</span>
+            <span class="stat-red">删改 ${d.delChars}</span>
+            <span>·</span>
+            <span class="stat-bold">标蓝 ${d.addChars}</span>
+            <span class="preview-edit-hint" data-switch-edit="${langKey}">双击编辑 ✎</span>
+          </div>
+          <div class="final-diff-body">${d.revHtml}</div>
+        `;
+      }
     } else {
       ta.hidden = true;
       diffEl.hidden = false;
+      diffEl.classList.remove('is-clickable-preview');
       const baseSnap = app.revState?.baselineSnapshot?.items?.[it.id];
       let baseRef = mode === 'vs-orig' ? origText : aiText;
       let baseLabel = mode === 'vs-orig' ? '原稿' : 'AI 拟改';
@@ -806,19 +856,23 @@
 
   function renderReferencePanes(it, langKey) {
     const isEn = langKey === 'en';
+    const st = getRevItemState(it.id);
     const origText = isEn ? it.orig_en : getEffectiveOrigZh(it);
     const aiText = isEn ? it.rev_en : it.rev_zh;
+    const finalText = isEn ? st.rev_en : st.rev_zh;
 
     app.paraCache[langKey] = {
       orig: splitParagraphs(origText),
       ai: splitParagraphs(aiText),
     };
 
-    const d = renderDiffViews(origText, aiText, isEn);
+    // If AI proposal equals original but user has edited Pane 3, highlight original vs user's edit!
+    const compareTarget = (origText.trim() === aiText.trim() && finalText.trim() !== origText.trim()) ? finalText : aiText;
+    const d = renderDiffViews(origText, compareTarget, isEn);
     const statsEl = $(`${langKey}-diff-stats`);
     statsEl.innerHTML = d.identical
-      ? `<span>AI 拟改与原稿一致</span>`
-      : `<span>AI 改动：</span><span class="stat-red">标红 ${d.delChars}</span><span>·</span><span class="stat-bold">加粗 ${d.addChars}</span>`;
+      ? `<span>前后内容一致</span>`
+      : `<span>前后差异：</span><span class="stat-red">原稿标红 ${d.delChars}</span><span>·</span><span class="stat-bold">新改标蓝 ${d.addChars}</span>`;
 
     const origEl = $(`${langKey}-pane-orig`);
     const aiEl = $(`${langKey}-pane-ai`);
@@ -828,12 +882,12 @@
     }
 
     if (app.revView === 'inline') {
-      $(`${langKey}-ai-pane-name`).textContent = '①+② 行内对照（原稿 / AI）';
-      $(`${langKey}-ai-pane-sub`).textContent = '红删 / 粗增';
+      $(`${langKey}-ai-pane-name`).textContent = '①+② 行内对照（原稿 / 拟改）';
+      $(`${langKey}-ai-pane-sub`).textContent = '红删 / 蓝增';
       aiEl.innerHTML = buildParagraphBlocksHtml(d.ops, 'inline', isEn, langKey);
     } else {
       $(`${langKey}-ai-pane-name`).textContent = '② AI 拟改';
-      $(`${langKey}-ai-pane-sub`).textContent = '新改处加粗';
+      $(`${langKey}-ai-pane-sub`).textContent = '新改处标蓝';
       origEl.innerHTML = buildParagraphBlocksHtml(d.ops, 'orig', isEn, langKey);
       aiEl.innerHTML = buildParagraphBlocksHtml(d.ops, 'ai', isEn, langKey);
     }
@@ -952,7 +1006,9 @@
     const lockPill = $('baseline-lock-pill');
     if (snap?.lockedAt) {
       lockPill.hidden = false;
-      lockPill.textContent = `✓ ${snap.label || '已锁初版'}`;
+      const fullLabel = snap.label || '已锁初版';
+      lockPill.textContent = `✓ ${fullLabel}`;
+      lockPill.title = fullLabel;
     } else {
       lockPill.hidden = true;
     }
@@ -963,23 +1019,23 @@
     $('btn-lock-baseline').hidden = stage !== 'macro';
     $('btn-copy-local-queue').hidden = stage !== 'local';
     $('btn-enter-translation').hidden = stage !== 'local';
+    $('btn-toggle-trans-panel').hidden = stage !== 'translation';
     $('btn-copy-trans-queue').hidden = stage !== 'translation';
-    $('btn-stage-push').hidden = stage !== 'translation';
+    $('btn-stage-push').hidden = true; // Topbar already provides primary Push button
 
-    // Stage 2 Local Fine-Tuning Panel (always shown in stage 'local', or when active paragraph has open requests)
+    // Stage 2 Local Fine-Tuning Panel (single slim bar; queue collapses when empty)
     const curReqs = reqs.filter((r) => r.itemId === app.activeId);
     $('local-finetune-panel').hidden = stage !== 'local' && !curReqs.some((r) => r.status !== 'resolved');
     const shownReqs = app.showAllLocal ? reqs : curReqs;
     $('btn-toggle-all-local').setAttribute('aria-pressed', String(app.showAllLocal));
-    $('btn-toggle-all-local').textContent = app.showAllLocal ? '仅看本段' : `显示全篇队列 (${reqs.length})`;
-    $('local-scope-summary').textContent = app.showAllLocal
-      ? `全篇共 ${openReqs.length} 条待调 / ${reqs.length} 条`
-      : `本段 ${curReqs.filter((r) => r.status !== 'resolved').length} 条待调`;
+    $('btn-toggle-all-local').textContent = app.showAllLocal ? `全篇 (${reqs.length})` : `队列 (${curReqs.length}/${reqs.length})`;
 
     const reqList = $('local-req-list');
     if (!shownReqs.length) {
-      reqList.innerHTML = `<div class="muted">暂无局部调整指令。可在下方框选想微调的词句点击「🎯 抓取选中文本」，或直接输入要求发给 AI。</div>`;
+      reqList.hidden = true;
+      reqList.innerHTML = '';
     } else {
+      reqList.hidden = false;
       reqList.innerHTML = shownReqs.map((r) => {
         const stLabel = r.status === 'resolved' ? '已完成' : (r.status === 'proposed' ? 'AI 已提案' : '待 AI 微调');
         const stCls = r.status === 'resolved' ? 'status-approved' : (r.status === 'proposed' ? 'status-pushed' : 'status-needs_work');
@@ -1007,20 +1063,30 @@
       }).join('');
     }
 
-    // Stage 3 Translation & Submission Panel
-    $('translation-stage-panel').hidden = stage !== 'translation';
-    if (stage === 'translation') {
+    // Stage 3 Translation & Submission Panel (collapsed by default to keep top chrome ultra-slim!)
+    const chk = app.revState.submissionChecklist || {};
+    let doneCnt = 0;
+    for (const inp of $('submission-checklist').querySelectorAll('input[data-sub-chk]')) {
+      const val = Boolean(chk[inp.dataset.subChk]);
+      inp.checked = val;
+      if (val) doneCnt++;
+    }
+    $('trans-chk-progress').textContent = `${doneCnt} / 4`;
+    $('trans-pill-progress').textContent = `${doneCnt}/4`;
+    $('btn-toggle-trans-panel').setAttribute('aria-expanded', String(stage === 'translation' && app.transPanelOpen));
+    $('translation-stage-panel').hidden = stage !== 'translation' || !app.transPanelOpen;
+    if (stage === 'translation' && app.transPanelOpen) {
       const anchors = app.revState.anchorStatus || {};
       const drifted = items.filter((it) => anchors[it.id] === 'drifted').length;
       const unpushed = items.filter((it) => getRevItemState(it.id).status === 'approved').length;
       const comp = app.revState.lastCompile;
       const compErr = comp ? (comp.errorCount || 0) : null;
       $('trans-readiness-metrics').innerHTML = `
-        <span class="trans-metric-pill ${needSync.length ? 'warn' : 'ok'}">待译同步：${needSync.length} 段</span>
-        <span class="trans-metric-pill ${openReqs.length ? 'warn' : 'ok'}">未结局部调：${openReqs.length} 条</span>
-        <span class="trans-metric-pill ${unpushed ? 'warn' : 'ok'}">已确认待推送：${unpushed} 段</span>
-        <span class="trans-metric-pill ${drifted ? 'warn' : 'ok'}">锚点漂移：${drifted}</span>
-        <span class="trans-metric-pill ${compErr === 0 ? 'ok' : (compErr ? 'warn' : '')}">编译：${comp ? `${compErr} 报错 / ${comp.pages ?? '?'} 页` : '未编译'}</span>
+        <span class="trans-metric-pill ${needSync.length ? 'warn' : 'ok'}">待译：${needSync.length} 段</span>
+        <span class="trans-metric-pill ${openReqs.length ? 'warn' : 'ok'}">未结微调：${openReqs.length}</span>
+        <span class="trans-metric-pill ${unpushed ? 'warn' : 'ok'}">待推：${unpushed}</span>
+        <span class="trans-metric-pill ${drifted ? 'warn' : 'ok'}">漂移：${drifted}</span>
+        <span class="trans-metric-pill ${compErr === 0 ? 'ok' : (compErr ? 'warn' : '')}">编译：${comp ? `${compErr} 报错` : '未编译'}</span>
       `;
       $('trans-queue-mini').innerHTML = needSync.length
         ? needSync.map((it) => `
@@ -1032,16 +1098,7 @@
               </span>
             </div>
           `).join('')
-        : `<div class="muted">✓ 全部已改中文均已对齐英文 LaTeX，可直接推送并编译终稿。</div>`;
-
-      const chk = app.revState.submissionChecklist || {};
-      let doneCnt = 0;
-      for (const inp of $('submission-checklist').querySelectorAll('input[data-sub-chk]')) {
-        const val = Boolean(chk[inp.dataset.subChk]);
-        inp.checked = val;
-        if (val) doneCnt++;
-      }
-      $('trans-chk-progress').textContent = `${doneCnt} / 4`;
+        : `<div class="muted">✓ 全部已改中文均已对齐英文 LaTeX，可直接点右上角「推送」。</div>`;
     }
   }
 
@@ -1081,6 +1138,7 @@
       const nextStatus = matchesOrig && st.rev_en.trim() === it.orig_en.trim() ? 'unchanged' : (st.status === 'unchanged' ? 'pending' : st.status);
       queueRevSave(it.id, { rev_zh: newText, zhNeedsEnSync: needsSync, zhEditedAt: nowIso(), status: nextStatus });
     }
+    renderReferencePanes(it, langKey);
     renderFinalPaneState(it, langKey);
     renderRevStats();
     renderRevOutline();
@@ -2582,6 +2640,11 @@
       );
     });
 
+    $('btn-toggle-trans-panel').addEventListener('click', () => {
+      app.transPanelOpen = !app.transPanelOpen;
+      renderWorkflowStage();
+    });
+
     $('btn-copy-trans-queue').addEventListener('click', () => {
       const list = (app.manuscript?.items || []).filter((it) => getRevItemState(it.id).zhNeedsEnSync);
       const codes = list.map((it) => `${it.code}(${it.id})`).join('、');
@@ -2728,18 +2791,29 @@
     $('btn-jump-en').addEventListener('click', () => $('en-studio').scrollIntoView({ behavior: 'smooth', block: 'start' }));
     $('btn-jump-zh').addEventListener('click', () => $('zh-studio').scrollIntoView({ behavior: 'smooth', block: 'start' }));
 
-    // Final Pane Mode Switchers (edit / vs-orig / vs-ai)
+    // Final Pane Mode Switchers (preview / edit / vs-orig / vs-ai / vs-baseline)
     $('zh-final-mode').addEventListener('click', (e) => {
       const b = e.target.closest('button[data-fmode]'); if (!b) return;
       app.finalMode.zh = b.dataset.fmode; const it = getRevItem(app.activeId); if (it) renderFinalPaneState(it, 'zh');
+      if (b.dataset.fmode === 'edit') $('zh-inline-editor').focus();
     });
     $('en-final-mode').addEventListener('click', (e) => {
       const b = e.target.closest('button[data-fmode]'); if (!b) return;
       app.finalMode.en = b.dataset.fmode; const it = getRevItem(app.activeId); if (it) renderFinalPaneState(it, 'en');
+      if (b.dataset.fmode === 'edit') $('en-inline-editor').focus();
     });
-
-    // Paragraph Adopt ("采用此段 →") & Full Adopt ("全用 →") & Undo
+    const openEditFromPreview = (langKey) => {
+      if (app.finalMode[langKey] !== 'preview') return;
+      app.finalMode[langKey] = 'edit';
+      const it = getRevItem(app.activeId);
+      if (it) renderFinalPaneState(it, langKey);
+      $(`${langKey}-inline-editor`).focus();
+    };
+    $('zh-final-diff').addEventListener('dblclick', () => openEditFromPreview('zh'));
+    $('en-final-diff').addEventListener('dblclick', () => openEditFromPreview('en'));
     $('diff-canvas').addEventListener('click', (e) => {
+      const sw = e.target.closest('[data-switch-edit]');
+      if (sw) { openEditFromPreview(sw.dataset.switchEdit); return; }
       const adoptBtn = e.target.closest('[data-adopt-lang]');
       if (adoptBtn) {
         adoptParagraph(adoptBtn.dataset.adoptLang, adoptBtn.dataset.adoptSide, Number(adoptBtn.dataset.paraIdx));
