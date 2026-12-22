@@ -1,53 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Paper Workbench · 三七弦学术论文工作台">
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 1254 1254" role="img" aria-labelledby="title desc">
+  <title id="title">Paper Workbench</title>
+  <desc id="desc">A turning ivory page between three paper edges and a fan of brass strings on warm charcoal.</desc>
   <defs>
-    <clipPath id="f-sq"><path d="M 62.00,32.00 L 61.97,41.63 L 61.89,44.84 L 61.76,47.18 L 61.57,49.08 L 61.33,50.70 L 61.03,52.11 L 60.67,53.35 L 60.25,54.47 L 59.78,55.48 L 59.24,56.40 L 58.64,57.22 L 57.97,57.97 L 57.22,58.64 L 56.40,59.24 L 55.48,59.78 L 54.47,60.25 L 53.35,60.67 L 52.11,61.03 L 50.70,61.33 L 49.08,61.57 L 47.18,61.76 L 44.84,61.89 L 41.63,61.97 L 32.00,62.00 L 22.37,61.97 L 19.16,61.89 L 16.82,61.76 L 14.92,61.57 L 13.30,61.33 L 11.89,61.03 L 10.65,60.67 L 9.53,60.25 L 8.52,59.78 L 7.60,59.24 L 6.78,58.64 L 6.03,57.97 L 5.36,57.22 L 4.76,56.40 L 4.22,55.48 L 3.75,54.47 L 3.33,53.35 L 2.97,52.11 L 2.67,50.70 L 2.43,49.08 L 2.24,47.18 L 2.11,44.84 L 2.03,41.63 L 2.00,32.00 L 2.03,22.37 L 2.11,19.16 L 2.24,16.82 L 2.43,14.92 L 2.67,13.30 L 2.97,11.89 L 3.33,10.65 L 3.75,9.53 L 4.22,8.52 L 4.76,7.60 L 5.36,6.78 L 6.03,6.03 L 6.78,5.36 L 7.60,4.76 L 8.52,4.22 L 9.53,3.75 L 10.65,3.33 L 11.89,2.97 L 13.30,2.67 L 14.92,2.43 L 16.82,2.24 L 19.16,2.11 L 22.37,2.03 L 32.00,2.00 L 41.63,2.03 L 44.84,2.11 L 47.18,2.24 L 49.08,2.43 L 50.70,2.67 L 52.11,2.97 L 53.35,3.33 L 54.47,3.75 L 55.48,4.22 L 56.40,4.76 L 57.22,5.36 L 57.97,6.03 L 58.64,6.78 L 59.24,7.60 L 59.78,8.52 L 60.25,9.53 L 60.67,10.65 L 61.03,11.89 L 61.33,13.30 L 61.57,14.92 L 61.76,16.82 L 61.89,19.16 L 61.97,22.37 Z"/></clipPath>
-    <linearGradient id="f-obs" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#31302B"/>
-      <stop offset="100%" stop-color="#171613"/>
-    </linearGradient>
-    <linearGradient id="f-paper" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#FDFCF8"/>
-      <stop offset="100%" stop-color="#EAE2D3"/>
-    </linearGradient>
-    <linearGradient id="f-nib-l" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#FEF3CE"/>
-      <stop offset="100%" stop-color="#C89846"/>
-    </linearGradient>
-    <linearGradient id="f-nib-r" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#D4AA5B"/>
-      <stop offset="100%" stop-color="#8A6427"/>
-    </linearGradient>
+    <linearGradient gradientUnits="userSpaceOnUse" id="ink" x1="586" y1="35" x2="627" y2="1219"><stop offset="0" stop-color="#302e2c"/><stop offset="0.04" stop-color="#292725"/><stop offset="0.62" stop-color="#252322"/><stop offset="0.98" stop-color="#22201f"/><stop offset="1" stop-color="#1d1b1a"/></linearGradient>
+    <linearGradient gradientUnits="userSpaceOnUse" id="silk" x1="200" y1="256" x2="450" y2="1130"><stop offset="0" stop-color="#f1e9db"/><stop offset="0.48" stop-color="#eaddc8"/><stop offset="0.79" stop-color="#bead94"/><stop offset="1" stop-color="#f7f2e5"/></linearGradient>
+    <linearGradient gradientUnits="userSpaceOnUse" id="brass" x1="997" y1="379" x2="707" y2="1131"><stop offset="0" stop-color="#aa916b"/><stop offset="0.28" stop-color="#d5c09d"/><stop offset="0.61" stop-color="#c9af89"/><stop offset="0.91" stop-color="#baa484"/><stop offset="1" stop-color="#e3d1b1"/></linearGradient>
+    <linearGradient gradientUnits="userSpaceOnUse" id="paper" x1="483" y1="514" x2="716" y2="807"><stop offset="0" stop-color="#eee5d6"/><stop offset="0.34" stop-color="#eae1d4"/><stop offset="0.58" stop-color="#ede5d9"/><stop offset="0.83" stop-color="#f7efe2"/><stop offset="1" stop-color="#fff9ea"/></linearGradient>
+    <linearGradient gradientUnits="userSpaceOnUse" id="reverse" x1="531" y1="838" x2="639" y2="971"><stop offset="0" stop-color="#736249"/><stop offset="0.2" stop-color="#9a8468"/><stop offset="0.61" stop-color="#c4b198"/><stop offset="1" stop-color="#ecdfc9"/></linearGradient>
+    <linearGradient gradientUnits="userSpaceOnUse" id="edge" x1="457" y1="1100" x2="1113" y2="138"><stop offset="0" stop-color="#fff8e8" stop-opacity="0.86"/><stop offset="0.31" stop-color="#fff6e6" stop-opacity="0.61"/><stop offset="0.7" stop-color="#fffdf7" stop-opacity="0.6"/><stop offset="1" stop-color="#fff8ed" stop-opacity="0.94"/></linearGradient>
   </defs>
-  <g clip-path="url(#f-sq)">
-    <!-- Sanqixian Obsidian Base + Crisp Optical Strings -->
-    <rect x="2" y="2" width="60" height="60" fill="url(#f-obs)"/>
-    <g fill="none" stroke-linecap="round" opacity="0.62">
-      <path d="M-2 8 Q10 29 16 64" stroke="#DED5C5" stroke-width="2.6"/>
-      <path d="M6 0 Q19 27 25 64" stroke="#DED5C5" stroke-width="2.8"/>
-      <path d="M52 0 Q34 26 28 64" stroke="#B6A180" stroke-width="2.1"/>
-      <path d="M62 2 Q42 29 36 64" stroke="#B6A180" stroke-width="2.1"/>
-      <path d="M70 12 Q51 36 45 64" stroke="#B6A180" stroke-width="2.0"/>
-    </g>
-
-    <!-- Bold Crisp Porcelain Paper Sheet -->
-    <path d="M 15,10 L 37,10 L 46,19 L 46,50 Q 46,54 42,54 L 15,54 Q 11,54 11,50 L 11,14 Q 11,10 15,10 Z" fill="url(#f-paper)"/>
-    <path d="M 37,10 L 37,17 Q 37,19 39,19 L 46,19 Z" fill="#D4C9B6"/>
-    <!-- Clean Bold Academic Lines (3 crisp legible bars at 16px!) -->
-    <rect x="17" y="19" width="17" height="3.6" rx="1.8" fill="#252420"/>
-    <rect x="17" y="27" width="22" height="3.0" rx="1.5" fill="#252420" fill-opacity="0.55"/>
-    <rect x="17" y="34" width="16" height="3.2" rx="1.6" fill="#C89846"/>
-    <rect x="17" y="41" width="14" height="3.0" rx="1.5" fill="#252420" fill-opacity="0.38"/>
-
-    <!-- Bold Gleaming Champagne-Gold Fountain Pen Nib & Shaft (Pops at 16px & 24px!) -->
-    <g transform="translate(46 37) rotate(36)">
-      <rect x="-3.8" y="-26" width="7.6" height="24" rx="2.5" fill="#2B2924" stroke="#E5C073" stroke-width="0.9"/>
-      <rect x="-4.0" y="-4" width="8.0" height="3.2" rx="1" fill="#F2D48E"/>
-      <path d="M -3.5,-1 C -6.0,4 -6.6,8 -4.8,13 L 0,22 L 0,-1 Z" fill="url(#f-nib-l)"/>
-      <path d="M 3.5,-1 C 6.0,4 6.6,8 4.8,13 L 0,22 L 0,-1 Z" fill="url(#f-nib-r)"/>
-      <line x1="0" y1="8.5" x2="0" y2="21.5" stroke="#221C12" stroke-width="1.2"/>
-      <circle cx="0" cy="8" r="1.5" fill="#221C12"/>
-    </g>
-
-    <path d="M 62.00,32.00 L 61.97,41.63 L 61.89,44.84 L 61.76,47.18 L 61.57,49.08 L 61.33,50.70 L 61.03,52.11 L 60.67,53.35 L 60.25,54.47 L 59.78,55.48 L 59.24,56.40 L 58.64,57.22 L 57.97,57.97 L 57.22,58.64 L 56.40,59.24 L 55.48,59.78 L 54.47,60.25 L 53.35,60.67 L 52.11,61.03 L 50.70,61.33 L 49.08,61.57 L 47.18,61.76 L 44.84,61.89 L 41.63,61.97 L 32.00,62.00 L 22.37,61.97 L 19.16,61.89 L 16.82,61.76 L 14.92,61.57 L 13.30,61.33 L 11.89,61.03 L 10.65,60.67 L 9.53,60.25 L 8.52,59.78 L 7.60,59.24 L 6.78,58.64 L 6.03,57.97 L 5.36,57.22 L 4.76,56.40 L 4.22,55.48 L 3.75,54.47 L 3.33,53.35 L 2.97,52.11 L 2.67,50.70 L 2.43,49.08 L 2.24,47.18 L 2.11,44.84 L 2.03,41.63 L 2.00,32.00 L 2.03,22.37 L 2.11,19.16 L 2.24,16.82 L 2.43,14.92 L 2.67,13.30 L 2.97,11.89 L 3.33,10.65 L 3.75,9.53 L 4.22,8.52 L 4.76,7.60 L 5.36,6.78 L 6.03,6.03 L 6.78,5.36 L 7.60,4.76 L 8.52,4.22 L 9.53,3.75 L 10.65,3.33 L 11.89,2.97 L 13.30,2.67 L 14.92,2.43 L 16.82,2.24 L 19.16,2.11 L 22.37,2.03 L 32.00,2.00 L 41.63,2.03 L 44.84,2.11 L 47.18,2.24 L 49.08,2.43 L 50.70,2.67 L 52.11,2.97 L 53.35,3.33 L 54.47,3.75 L 55.48,4.22 L 56.40,4.76 L 57.22,5.36 L 57.97,6.03 L 58.64,6.78 L 59.24,7.60 L 59.78,8.52 L 60.25,9.53 L 60.67,10.65 L 61.03,11.89 L 61.33,13.30 L 61.57,14.92 L 61.76,16.82 L 61.89,19.16 L 61.97,22.37 Z" fill="none" stroke="#FFF4DA" stroke-opacity="0.22" stroke-width="1.2"/>
+  <path fill="url(#ink)" d="M385 35H869C989 35 1042 48 1096 78C1147 107 1181 152 1200 211C1215 258 1219 301 1219 385V869C1219 978 1211 1038 1179 1095C1147 1152 1101 1187 1041 1204C999 1216 944 1219 869 1219H385C267 1219 212 1208 158 1176C103 1144 66 1095 50 1036C38 994 35 946 35 869V385C35 266 47 212 78 158C108 106 154 70 213 51C259 37 306 35 385 35Z"/>
+  <g transform="translate(0 0) scale(1)">
+  <g id="strings" fill="url(#brass)">
+  <path id="string-1" d="M457 1171C689.32 996.27 883.8 572.43 985 392C844.2 543.57 656.68 959.73 457 1171Z"/>
+  <path id="string-2" d="M457 1171C740.59 1046.59 1065.34 510.83 1070 259C1016.66 505.17 717.41 1003.41 457 1171Z"/>
+  <path id="string-3" d="M457 1171C858.35 1088.66 1142.48 615.01 1108 369C1093.52 616.99 845.65 1041.34 457 1171Z"/>
+  <path id="string-4" d="M457 1171C945.85 1138.33 1186.99 651.02 1125 473C1139.01 660.98 940.15 1089.67 457 1171Z"/>
+  </g>
+  <g id="leaves" fill="url(#silk)">
+  <path id="leaf-1" d="M72 408C219 431 337 715 397 891L460 1173C393 996 277 606 72 408Z"/>
+  <path id="leaf-2" d="M94 255C256 284 409 664 422 937L460 1173C400 884 308 486 94 255Z"/>
+  <path id="leaf-3" d="M170 162C328 201 447 538 432 811L460 1173C407 1045 414 912 393 761C364 539 282 297 170 162Z"/>
+  </g>
+  <path fill="url(#reverse)" d="M1113 138C1070 364 874 606 711 783C558 948 481 1006 460 1173C429 1104 418 1034 418 944C418 727 466 598 620 480C835 300 1084 270 1113 138Z"/>
+  <path fill="url(#paper)" d="M1113 138C1084 270 835 300 620 480C463 611 417 725 417 948C417 1036 428 1096 460 1173C361 928 477 843 697 726C931 601 1105 441 1113 138Z"/>
   </g>
 </svg>
