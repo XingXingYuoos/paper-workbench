@@ -158,21 +158,53 @@ namespace PaperWorkbenchDesktop
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            ApplyPorcelainWindowChrome();
+            ApplyWindowTheme("light");
         }
 
-        private void ApplyPorcelainWindowChrome()
+        private void ApplyWindowTheme(string theme)
         {
             try
             {
-                int darkOff = 0;
-                int captionWhite = 0x00FFFFFF;   // #FFFFFF pure porcelain titlebar (overrides OS accent color)
-                int textInk = 0x001F1D1D;        // #1D1D1F titanium charcoal text & glyphs (BGR)
-                int borderHairline = 0x00EAE5E5; // #E5E5EA neutral silver hairline border (BGR)
-                DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkOff, sizeof(int));
-                DwmSetWindowAttribute(Handle, DWMWA_CAPTION_COLOR, ref captionWhite, sizeof(int));
-                DwmSetWindowAttribute(Handle, DWMWA_TEXT_COLOR, ref textInk, sizeof(int));
-                DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref borderHairline, sizeof(int));
+                string t = (theme ?? "light").Trim().ToLowerInvariant();
+                if (t == "dark")
+                {
+                    int darkOn = 1;
+                    int captionDark = 0x001F1C1C;    // #1C1C1F macOS Graphite Dark (BGR)
+                    int textLight = 0x00F5F2F2;      // #F2F2F5 crisp light title text (BGR)
+                    int borderDark = 0x00332F2F;     // #2F2F33 hairline border (BGR)
+                    BackColor = Color.FromArgb(17, 17, 19);
+                    if (_webView != null) _webView.DefaultBackgroundColor = Color.FromArgb(17, 17, 19);
+                    DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkOn, sizeof(int));
+                    DwmSetWindowAttribute(Handle, DWMWA_CAPTION_COLOR, ref captionDark, sizeof(int));
+                    DwmSetWindowAttribute(Handle, DWMWA_TEXT_COLOR, ref textLight, sizeof(int));
+                    DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref borderDark, sizeof(int));
+                }
+                else if (t == "warm")
+                {
+                    int darkOff = 0;
+                    int captionWarm = 0x00EAF2F6;    // #F6F2EA warm porcelain paper (BGR)
+                    int textWarm = 0x001A1F23;       // #231F1A warm charcoal ink (BGR)
+                    int borderWarm = 0x00D3DFE5;     // #E5DFD3 warm silver border (BGR)
+                    BackColor = Color.FromArgb(242, 237, 228);
+                    if (_webView != null) _webView.DefaultBackgroundColor = Color.FromArgb(242, 237, 228);
+                    DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkOff, sizeof(int));
+                    DwmSetWindowAttribute(Handle, DWMWA_CAPTION_COLOR, ref captionWarm, sizeof(int));
+                    DwmSetWindowAttribute(Handle, DWMWA_TEXT_COLOR, ref textWarm, sizeof(int));
+                    DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref borderWarm, sizeof(int));
+                }
+                else
+                {
+                    int darkOff = 0;
+                    int captionWhite = 0x00FFFFFF;   // #FFFFFF pure porcelain titlebar (overrides OS accent color)
+                    int textInk = 0x001F1D1D;        // #1D1D1F titanium charcoal text & glyphs (BGR)
+                    int borderHairline = 0x00EAE5E5; // #E5E5EA neutral silver hairline border (BGR)
+                    BackColor = Color.FromArgb(245, 245, 247);
+                    if (_webView != null) _webView.DefaultBackgroundColor = Color.FromArgb(245, 245, 247);
+                    DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkOff, sizeof(int));
+                    DwmSetWindowAttribute(Handle, DWMWA_CAPTION_COLOR, ref captionWhite, sizeof(int));
+                    DwmSetWindowAttribute(Handle, DWMWA_TEXT_COLOR, ref textInk, sizeof(int));
+                    DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref borderHairline, sizeof(int));
+                }
             }
             catch { }
         }
@@ -430,6 +462,14 @@ namespace PaperWorkbenchDesktop
                         SendBridgeReply(idObj, false, null, "cancelled");
                     }
                 }
+                return;
+            }
+
+            if (action == "setTheme")
+            {
+                string themeName = msg.ContainsKey("theme") && msg["theme"] != null ? msg["theme"].ToString() : "light";
+                ApplyWindowTheme(themeName);
+                SendBridgeReply(idObj, true, null, null);
                 return;
             }
 

@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#f5f5f7">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d1d1f'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' fill='%23ffffff' font-family='sans-serif' font-size='14' font-weight='700'%3EPW%3C/text%3E%3C/svg%3E">
 <title>Paper Workbench · 学术论文精修与审稿回复工作台</title>
-<link rel="stylesheet" href="/style.css?v=3.0.0">
+<link rel="stylesheet" href="/style.css?v=4.0.0">
 </head>
 <body>
 <div class="desktop-frame" id="desktop-frame">
@@ -104,8 +104,14 @@
         <a class="backend-ext" id="backend-open-link" target="_blank" rel="noopener" hidden title="打开远端项目">远端项目</a>
       </div>
 
-      <!-- Center-Right: ONE Unified Primary Mode Control -->
+      <!-- Center-Right: Spotlight Trigger + Unified Fluid Mode Switcher -->
       <div class="top-actions">
+        <button type="button" class="cmd-trigger-btn" id="btn-cmd-palette" title="快速搜索论文、章节或执行命令 (Ctrl+K)">
+          <svg class="icon icon-xs" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.8" cy="8.8" r="5.3"/><path d="m12.8 12.8 4 4"/></svg>
+          <span class="cmd-trigger-label">搜索或命令</span>
+          <kbd class="cmd-trigger-kbd">Ctrl K</kbd>
+        </button>
+
         <span class="save-status" id="save-status" role="status" aria-live="polite">已保存</span>
 
         <div class="segment top-read-seg" id="top-read-seg" role="group" aria-label="工作视图">
@@ -289,6 +295,7 @@
             <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
           </div>
         </div>
+        <div class="read-progress-rail" aria-hidden="true"><div class="read-progress-bar" id="read-progress-bar"></div></div>
       </div>
 
       <div class="mobile-toggle">
@@ -301,7 +308,7 @@
       <!-- ================================================================== -->
       <section class="fp-reader" id="fullpaper-reader" aria-label="全文稿纸阅读与编辑区">
         <article class="fp-sheet" id="fp-sheet" data-cols="tri" data-lang="zh" data-fp-mode="tri">
-          <!-- Hidden compatibility handles (kept clean; chrome consolidated into top 2 bars) -->
+          <!-- Hidden compatibility handles -->
           <div class="fp-sheet-head" hidden>
             <h1 class="fp-sheet-title" id="fp-sheet-title">Paper Workbench</h1>
             <div class="fp-sheet-sub" id="fp-sheet-sub"></div>
@@ -310,6 +317,22 @@
               <button type="button" data-fp-view="studio" aria-pressed="false">单节精修</button>
             </div>
           </div>
+
+          <!-- Airy Apple Editorial Masthead (Scrolls Naturally Above Sticky Column Headers) -->
+          <header class="fp-masthead" id="fp-masthead">
+            <div class="fp-masthead-left">
+              <h1 class="fp-masthead-title" id="fp-masthead-title">Paper Workbench</h1>
+              <span class="fp-masthead-venue" id="fp-masthead-venue">LaTeX Manuscript</span>
+              <span class="fp-masthead-stats" id="fp-masthead-stats"></span>
+            </div>
+            <div class="fp-masthead-right">
+              <div class="fp-seg theme-seg" id="theme-switcher-seg" role="group" aria-label="阅读外观">
+                <button type="button" data-theme-choice="light" aria-pressed="true" title="精瓷白 · Apple Porcelain"><span class="theme-dot dot-light" aria-hidden="true"></span><span>精瓷白</span></button>
+                <button type="button" data-theme-choice="warm" aria-pressed="false" title="暖宣纸 · 护眼长文阅读"><span class="theme-dot dot-warm" aria-hidden="true"></span><span>暖宣纸</span></button>
+                <button type="button" data-theme-choice="dark" aria-pressed="false" title="深空暗 · 夜间专注"><span class="theme-dot dot-dark" aria-hidden="true"></span><span>深空暗</span></button>
+              </div>
+            </div>
+          </header>
 
           <!-- Sticky Column Headers for Tri-Column Mode -->
           <div class="fp-cols-head" id="fp-cols-head">
@@ -1416,8 +1439,46 @@
   </div>
 </dialog>
 
-<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<!-- Floating Direct-Manipulation Selection Pill (Apple Notes / Craft Feel) -->
+<div class="sel-popover" id="selection-popover" role="toolbar" aria-label="划词快捷操作" hidden>
+  <div class="sel-popover-row" id="sel-popover-actions">
+    <button type="button" class="sel-pop-btn is-primary" id="sel-act-finetune" title="针对选中的词句直接向 AI 发出局部微调指令">
+      <svg class="icon icon-xs" viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 3.5a2.1 2.1 0 0 1 3 3L7 16l-3.5 1 1-3.5Z"/></svg>
+      <span>发 AI 微调</span>
+    </button>
+    <span class="sel-pop-sep" aria-hidden="true"></span>
+    <button type="button" class="sel-pop-btn" id="sel-act-copy" title="复制选中文字">复制</button>
+    <button type="button" class="sel-pop-btn" id="sel-act-note" title="将选中文字记入本节审阅批注">记批注</button>
+  </div>
+  <div class="sel-popover-compose" id="sel-popover-compose" hidden>
+    <input type="text" id="sel-compose-input" class="sel-compose-input" placeholder="告诉 AI 如何微调此处（回车生成并复制指令）…" autocomplete="off">
+    <button type="button" class="sel-pop-btn is-primary" id="sel-compose-submit">发送</button>
+    <button type="button" class="sel-pop-btn" id="sel-compose-cancel" aria-label="取消">×</button>
+  </div>
+</div>
+
+<!-- Instant Spotlight Command Palette (Ctrl+K / Cmd+K, Zero Open Lag) -->
+<div class="cmd-backdrop" id="cmd-palette-backdrop" hidden>
+  <div class="cmd-dialog" id="cmd-palette-dialog" role="dialog" aria-modal="true" aria-label="Spotlight 快速命令与章节跳转">
+    <div class="cmd-search-row">
+      <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.8" cy="8.8" r="5.3"/><path d="m12.8 12.8 4 4"/></svg>
+      <input type="text" id="cmd-palette-input" class="cmd-input" placeholder="搜索论文、章节、翻译、锁定或切换外观…" autocomplete="off" spellcheck="false">
+      <kbd class="cmd-esc-kbd">Esc</kbd>
+    </div>
+    <div class="cmd-list" id="cmd-palette-list" role="listbox"></div>
+    <div class="cmd-foot">
+      <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+      <span><kbd>Enter</kbd> 执行</span>
+      <span><kbd>Ctrl K</kbd> 随时唤起</span>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden>
+  <span class="toast-msg" id="toast-msg"></span>
+  <button type="button" class="toast-undo-btn" id="toast-undo-btn" hidden>撤销</button>
+</div>
 <script src="/katex.min.js?v=0.16.22"></script>
-<script src="/app.js?v=3.0.0"></script>
+<script src="/app.js?v=4.0.0"></script>
 </body>
 </html>
