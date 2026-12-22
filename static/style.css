@@ -61,6 +61,8 @@
 
   /* Apple Porcelain Surfaces (Two-Layer Depth: Recessed Sidebar vs Elevated Sheet) */
   --canvas: #f3f3f6;
+  --pdf-desk: #e3e4ea;
+  --editor-gutter-bg: #f6f6f9;
   --sidebar-bg: #efeff3;
   --surface: #ffffff;
   --surface-subtle: #f9f9fb;
@@ -185,6 +187,8 @@
 [data-theme="warm"] {
   color-scheme: light;
   --canvas: #efeae0;
+  --pdf-desk: #e2dacb;
+  --editor-gutter-bg: #f2ece0;
   --sidebar-bg: #e8e2d6;
   --surface: #faf7f0;
   --surface-subtle: #f4efe5;
@@ -231,6 +235,8 @@
 [data-theme="dark"] {
   color-scheme: dark;
   --canvas: #111113;
+  --pdf-desk: #0d0d0f;
+  --editor-gutter-bg: #17171a;
   --sidebar-bg: #151518;
   --surface: #1c1c1f;
   --surface-subtle: #222226;
@@ -1185,7 +1191,484 @@ a:hover { text-decoration: underline; }
 .mobile-toggle button[aria-pressed="true"] { background: var(--surface); color: var(--ink-1); box-shadow: var(--shadow-thumb); }
 
 /* ============================================================================
-   5. FULL-PAPER EDITORIAL SHEET + MASTHEAD + SCROLL-EDGE DEPTH
+   5A. OVERLEAF-STYLE SPLIT WORKBENCH: WORKSPACE A | WORKSPACE B | PDF PREVIEW
+   ============================================================================ */
+.ov-workbench {
+  --ov-w-a: 24fr;
+  --ov-w-b: 36fr;
+  --ov-w-pdf: 40fr;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(220px, var(--ov-w-a)) 5px minmax(300px, var(--ov-w-b)) 5px minmax(320px, var(--ov-w-pdf));
+  overflow: hidden;
+  background: var(--canvas);
+}
+.ov-workbench.hide-pane-a {
+  grid-template-columns: minmax(340px, var(--ov-w-b)) 5px minmax(360px, var(--ov-w-pdf));
+}
+.ov-workbench.hide-pane-a .ov-pane-a,
+.ov-workbench.hide-pane-a #ov-resizer-ab {
+  display: none;
+}
+.ov-workbench.is-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+.ov-workbench.is-resizing iframe { pointer-events: none; }
+
+.ov-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
+}
+.ov-pane-a { background: var(--surface-orig); }
+.ov-pane-b { background: var(--surface); }
+.ov-pane-pdf { background: var(--pdf-desk); }
+
+.ov-resizer {
+  position: relative;
+  width: 5px;
+  cursor: col-resize;
+  background: var(--hairline);
+  z-index: 6;
+  transition: background-color 140ms var(--ease-out);
+}
+.ov-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 0 -3px;
+}
+.ov-resizer.is-dragging { background: var(--accent); }
+
+.ov-pane-head {
+  height: 40px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 11px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--hairline);
+}
+.ov-pane-head-left,
+.ov-pane-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ov-pane-head-right { flex-shrink: 0; }
+.ov-pane-title {
+  font-size: 12.5px;
+  font-weight: 680;
+  color: var(--ink-1);
+  white-space: nowrap;
+}
+
+.ov-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.ov-badge-a { background: var(--well); color: var(--ink-1); }
+.ov-badge-b { background: var(--accent-bg); color: var(--accent-ink); }
+
+.ov-select {
+  height: 28px;
+  max-width: 190px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface);
+  color: var(--ink-1);
+  font-size: 12px;
+  font-weight: 560;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.ov-sec-select { max-width: 240px; font-weight: 620; }
+.ov-sec-nav-group { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
+.ov-step-btn, .ov-icon-btn {
+  min-width: 26px;
+  padding: 0 6px !important;
+  font-size: 15px !important;
+  line-height: 1;
+}
+
+/* Pane A: Read-Only Pinned Baseline with Line Numbers & Red Diff */
+.ov-a-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface-orig);
+}
+.ov-code-readonly {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 0 28px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.72;
+  color: var(--ink-2);
+}
+.ov-code-readonly.is-serif {
+  font-family: var(--font-serif);
+  font-size: 14px;
+  line-height: 1.84;
+}
+.ov-code-line {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr);
+  align-items: baseline;
+  padding: 0 14px 0 0;
+}
+.ov-code-line.has-diff { background: var(--red-bg); }
+.ov-ln {
+  user-select: none;
+  text-align: right;
+  padding: 0 10px 0 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  opacity: 0.72;
+}
+.ov-line-txt {
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding-left: 10px;
+  border-left: 1px solid var(--hairline);
+}
+
+/* Pane B: Authentic Overleaf-Style Direct Text Editor with Synchronized Line Numbers */
+.ov-lock-notice {
+  flex-shrink: 0;
+  padding: 7px 14px;
+  background: var(--locked-surface);
+  border-bottom: 1px solid var(--hairline-strong);
+  font-size: 12.5px;
+  color: var(--ink-2);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ov-editor-wrap {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  overflow: hidden;
+  background: var(--surface);
+  transition: background-color 200ms var(--ease-out);
+}
+.ov-gutter {
+  overflow: hidden;
+  user-select: none;
+  padding: 14px 10px 40px 6px;
+  background: var(--editor-gutter-bg);
+  border-right: 1px solid var(--hairline);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.78;
+  text-align: right;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.ov-gutter-num {
+  display: block;
+  box-sizing: border-box;
+}
+.ov-gutter-mirror {
+  position: fixed;
+  top: -99999px;
+  left: -99999px;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  tab-size: 2;
+}
+.ov-textarea {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  outline: none !important;
+  resize: none;
+  padding: 14px 18px 40px 14px;
+  background: transparent;
+  color: var(--ink-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  tab-size: 2;
+}
+.ov-textarea:focus, .ov-textarea:focus-visible { outline: none !important; }
+.ov-textarea.is-mono {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.78;
+}
+.ov-textarea.is-serif {
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+  line-height: 1.76;
+}
+
+/* Chinese Finalized Lock State inside Overleaf Editor B & Pane A */
+.ov-pane-b.is-zh-locked {
+  background: var(--locked-bg);
+}
+.ov-pane-b.is-zh-locked .ov-pane-head {
+  background: var(--locked-surface);
+}
+.ov-pane-b.is-zh-locked .ov-editor-wrap {
+  background: var(--locked-bg);
+}
+.ov-pane-b.is-zh-locked .ov-gutter {
+  background: var(--locked-surface);
+}
+.ov-pane-b.is-zh-locked .ov-textarea {
+  opacity: 0.56;
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+[data-theme="dark"] .ov-pane-b.is-zh-locked .ov-textarea {
+  opacity: 0.66;
+  color: var(--ink-2);
+}
+
+.ov-note-drawer {
+  flex-shrink: 0;
+  padding: 8px 14px 10px;
+  background: var(--surface-subtle);
+  border-top: 1px solid var(--hairline);
+}
+.ov-note-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 640;
+  color: var(--ink-2);
+  margin-bottom: 6px;
+}
+.ov-note-ta {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface);
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.ov-pane-foot {
+  height: 34px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 12px;
+  background: var(--surface-subtle);
+  border-top: 1px solid var(--hairline);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.ov-foot-left, .ov-foot-right { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.ov-foot-mono { font-family: var(--font-mono); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ov-foot-stat { font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ov-foot-sep { color: var(--hairline-strong); }
+
+/* Pane 3: Right PDF Viewer Stage (Floating Academic Paper Sheet + Real Compiled PDF) */
+.ov-live-pdf-tools { display: inline-flex; align-items: center; gap: 6px; }
+.ov-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--well);
+}
+.ov-zoom-btn { min-height: 24px !important; padding: 0 7px !important; border-radius: 6px !important; }
+.ov-zoom-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  padding: 0 4px;
+  min-width: 42px;
+  text-align: center;
+}
+
+.ov-pdf-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--pdf-desk);
+}
+.ov-live-pdf-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 18px 20px 56px;
+}
+
+/* Authentic Floating White Paper Sheet inside PDF Viewer Desk */
+.ov-paper-page {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 36px 42px 52px;
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 2px 6px rgba(0, 0, 0, 0.06),
+    0 12px 32px rgba(0, 0, 0, 0.09);
+  color: var(--ink-1);
+  transform-origin: top center;
+}
+.ov-paper-masthead {
+  text-align: center;
+  padding-bottom: 18px;
+  margin-bottom: 22px;
+  border-bottom: 1.5px solid var(--hairline-strong);
+}
+.ov-paper-kicker {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-3);
+  margin-bottom: 6px;
+}
+.ov-paper-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  color: var(--ink-1);
+}
+.ov-paper-meta {
+  margin-top: 8px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.ov-paper-body { display: flex; flex-direction: column; gap: 18px; }
+.ov-paper-sec {
+  position: relative;
+  padding: 12px 16px 14px;
+  margin: 0 -16px;
+  border-radius: 10px;
+  cursor: pointer;
+  scroll-margin-top: 16px;
+  transition: background-color 150ms var(--ease-out);
+}
+.ov-paper-sec.is-active-sec {
+  background: var(--surface-subtle);
+  box-shadow: inset 0 0 0 1px var(--accent-bd);
+}
+.ov-paper-sec.is-zh-locked {
+  background: var(--locked-bg);
+}
+.ov-paper-sec.is-zh-locked .ov-paper-prose,
+.ov-paper-sec.is-zh-locked .tex-fig-card,
+.ov-paper-sec.is-zh-locked .tex-table-wrap {
+  opacity: 0.62;
+  filter: saturate(0.24);
+}
+.ov-paper-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.ov-paper-sec-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink-1);
+  line-height: 1.4;
+}
+.ov-paper-sec-code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 660;
+  color: var(--accent-ink);
+  margin-right: 7px;
+}
+.ov-paper-sec-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.ov-paper-prose {
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+  line-height: 1.85;
+  color: var(--ink-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-align: justify;
+}
+.ov-paper-prose.is-en {
+  font-size: 13.8px;
+  line-height: 1.72;
+}
+
+.ov-compiled-pdf-wrap {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: #2b2c30;
+}
+.ov-compiled-pdf-frame {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+.ov-compiled-pdf-empty {
+  margin: auto;
+  text-align: center;
+  max-width: 380px;
+  padding: 28px 24px;
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink-1);
+  box-shadow: var(--shadow-sheet);
+}
+.ov-compiled-pdf-empty h2 { margin: 0 0 8px; font-size: 15.5px; }
+.ov-compiled-pdf-empty p { margin: 0 0 14px; font-size: 13px; color: var(--ink-2); line-height: 1.6; }
+
+/* ============================================================================
+   5. BILINGUAL TRANSLATION EDITORIAL SHEET + SCROLL-EDGE DEPTH
    ============================================================================ */
 .fp-reader {
   flex: 1;
@@ -2820,6 +3303,8 @@ a:hover { text-decoration: underline; }
   .sel-pop-btn:hover { background: rgba(255, 255, 255, 0.14); }
   .sel-pop-btn.is-primary:hover { background: var(--accent-hover); }
   .toast-undo-btn:hover { background: rgba(255, 255, 255, 0.26); }
+  .ov-resizer:hover { background: var(--accent-bd); }
+  .ov-paper-sec:hover:not(.is-active-sec) { background: var(--surface-hover); }
 }
 
 /* ============================================================================
@@ -2881,6 +3366,10 @@ a:hover { text-decoration: underline; }
   .app-shell[data-mobile="list"] .inspector-panel { display: none; }
   .app-shell[data-mobile="detail"] .outline-panel { display: none; }
   .fp-cols-head, .fp-cols-grid, .fp-trans-cols-head, .fp-trans-grid { grid-template-columns: 1fr; }
+  .ov-workbench, .ov-workbench.hide-pane-a { grid-template-columns: 1fr; overflow-y: auto; }
+  .ov-resizer { display: none; }
+  .ov-pane { min-height: 360px; }
+  .ov-paper-page { padding: 20px 18px 28px; }
   .fp-cell + .fp-cell, .fp-trans-en-col { border-left: 0; border-top: 1px solid var(--hairline-strong); }
   .tri-stage, .tri-stage[data-view="tri"], .tri-stage[data-view="inline"], .tri-stage[data-view="side"] { display: flex; flex-direction: column; height: auto; min-height: 0; }
   .tri-pane { max-height: none !important; }

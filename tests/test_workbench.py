@@ -1201,6 +1201,47 @@ class PaperWorkbenchIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 200, zh_ok)
         self.assertTrue(zh_ok["ok"])
 
+    # ------------------------------------------------------------------
+    # 17. Workspace A/B Pinned Version Snapshot & Switching
+    # ------------------------------------------------------------------
+    def test_17_workspace_ab_snapshot_and_restore(self) -> None:
+        # Edit Workspace B for intro-p1
+        code, ed, _ = http_json(
+            f"{self.base_url}/api/revision/state",
+            method="POST",
+            body={"items": {"intro-p1": {"rev_zh": "工作区 B 第一版定稿内容。"}}},
+        )
+        self.assertEqual(code, 200, ed)
+
+        # Promote B -> pinned Version A snapshot
+        code, snap_res, _ = http_json(
+            f"{self.base_url}/api/revision/snapshot-a",
+            method="POST",
+            body={"label": "定版基准 A-1"},
+        )
+        self.assertEqual(code, 200, snap_res)
+        self.assertTrue(snap_res["ok"])
+        snap_id = snap_res["snapshot"]["id"]
+        self.assertEqual(snap_res["snapshot"]["items"]["intro-p1"]["rev_zh"], "工作区 B 第一版定稿内容。")
+        self.assertEqual(snap_res["revisionState"]["activeVersionA"], snap_id)
+
+        # Switch Workspace A to original manuscript and back to snapshot A-1
+        code, sel_orig, _ = http_json(
+            f"{self.base_url}/api/revision/select-a",
+            method="POST",
+            body={"versionId": "orig"},
+        )
+        self.assertEqual(code, 200, sel_orig)
+        self.assertEqual(sel_orig["activeVersionA"], "orig")
+
+        code, sel_snap, _ = http_json(
+            f"{self.base_url}/api/revision/select-a",
+            method="POST",
+            body={"versionId": snap_id},
+        )
+        self.assertEqual(code, 200, sel_snap)
+        self.assertEqual(sel_snap["activeVersionA"], snap_id)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -367,6 +368,12 @@ class WorkbenchStore:
         if "baselineSnapshot" not in self.rev_state:
             self.rev_state["baselineSnapshot"] = None
             changed = True
+        if not isinstance(self.rev_state.get("versionSnapshots"), list):
+            self.rev_state["versionSnapshots"] = []
+            changed = True
+        if not self.rev_state.get("activeVersionA"):
+            self.rev_state["activeVersionA"] = "baseline" if self.rev_state.get("baselineSnapshot") else "orig"
+            changed = True
         if not isinstance(self.rev_state.get("localRequests"), list):
             self.rev_state["localRequests"] = []
             changed = True
@@ -709,6 +716,80 @@ class WorkbenchStore:
                 }
             self._save_rev_state_locked()
             return {"ok": True, "revisionState": self.rev_state, "workflow": self.get_workflow_summary()}
+
+    def save_version_a_snapshot(
+        self,
+        *,
+        label: str = "",
+        item_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Save current Workspace B state (whole paper or single section) as pinned Version A."""
+        with self._lock:
+            cur_items = self.rev_state.get("items", {})
+            existing_base = self.rev_state.get("baselineSnapshot") or {}
+            existing_map = dict(existing_base.get("items") or {})
+            snap_items: dict[str, dict[str, Any]] = {}
+            for it in self.manuscript.get("items", []):
+                iid = it["id"]
+                rec = cur_items.get(iid, {})
+                if item_id and iid != item_id:
+                    if iid in existing_map:
+                        snap_items[iid] = dict(existing_map[iid])
+                    else:
+                        snap_items[iid] = {
+                            "rev_zh": rec.get("orig_zh") or it.get("orig_zh", ""),
+                            "rev_en": it.get("orig_en", ""),
+                            "status": "unchanged",
+                        }
+                else:
+                    snap_items[iid] = {
+                        "rev_zh": rec.get("rev_zh") if rec.get("rev_zh") is not None else it.get("rev_zh", ""),
+                        "rev_en": rec.get("rev_en") if rec.get("rev_en") is not None else it.get("rev_en", ""),
+                        "status": rec.get("status", "unchanged"),
+                    }
+            stamp = local_stamp()
+            snap_id = f"ver-a-{int(time.time())}"
+            clean_label = (label or "").strip() or (
+                f"基准 A · {stamp}" if not item_id else f"基准 A（更新 {item_id} · {stamp}）"
+            )
+            snapshot = {
+                "id": snap_id,
+                "lockedAt": utc_now(),
+                "localTime": stamp,
+                "label": clean_label,
+                "items": snap_items,
+            }
+            self.rev_state["baselineSnapshot"] = snapshot
+            self.rev_state["activeVersionA"] = snap_id
+            history = list(self.rev_state.get("versionSnapshots") or [])
+            history = [s for s in history if s.get("id") != snap_id]
+            history.insert(0, snapshot)
+            self.rev_state["versionSnapshots"] = history[:15]
+            self._save_rev_state_locked()
+            return {"ok": True, "snapshot": snapshot, "revisionState": self.rev_state}
+
+    def select_version_a(self, version_id: str) -> dict[str, Any]:
+        """Switch which pinned version is displayed in Workspace A ('orig', 'baseline', or a snapshot id)."""
+        vid = (version_id or "orig").strip()
+        with self._lock:
+            if vid == "orig":
+                self.rev_state["activeVersionA"] = "orig"
+            elif vid == "baseline":
+                self.rev_state["activeVersionA"] = "baseline" if self.rev_state.get("baselineSnapshot") else "orig"
+            else:
+                found = next(
+                    (s for s in (self.rev_state.get("versionSnapshots") or []) if s.get("id") == vid),
+                    None,
+                )
+                if not found:
+                    if (self.rev_state.get("baselineSnapshot") or {}).get("id") == vid:
+                        found = self.rev_state["baselineSnapshot"]
+                    else:
+                        raise ValueError(f"未找到基准版本快照: {vid}")
+                self.rev_state["baselineSnapshot"] = found
+                self.rev_state["activeVersionA"] = vid
+            self._save_rev_state_locked()
+            return {"ok": True, "activeVersionA": self.rev_state["activeVersionA"], "revisionState": self.rev_state}
 
     def list_local_requests(
         self,

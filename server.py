@@ -665,6 +665,17 @@ def make_handler(
                     )
                     self._send_json(res)
                     return
+                if path == "/api/revision/snapshot-a":
+                    res = store.save_version_a_snapshot(
+                        label=str(body.get("label") or ""),
+                        item_id=(str(body["itemId"]) if body.get("itemId") else None),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/revision/select-a":
+                    res = store.select_version_a(str(body.get("versionId") or "orig"))
+                    self._send_json(res)
+                    return
                 if path == "/api/revision/local-requests":
                     res = store.add_local_request(
                         item_id=str(body["itemId"]),

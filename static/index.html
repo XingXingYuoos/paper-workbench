@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#f5f5f7">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d1d1f'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' fill='%23ffffff' font-family='sans-serif' font-size='14' font-weight='700'%3EPW%3C/text%3E%3C/svg%3E">
 <title>Paper Workbench · 学术论文精修与审稿回复工作台</title>
-<link rel="stylesheet" href="/style.css?v=4.0.0">
+<link rel="stylesheet" href="/style.css?v=5.0.0">
 </head>
 <body>
 <div class="desktop-frame" id="desktop-frame">
@@ -115,9 +115,8 @@
         <span class="save-status" id="save-status" role="status" aria-live="polite">已保存</span>
 
         <div class="segment top-read-seg" id="top-read-seg" role="group" aria-label="工作视图">
-          <button type="button" data-read-mode="full" aria-pressed="true" title="全文连续三栏对照阅读与编辑">全文三栏</button>
+          <button type="button" data-read-mode="editor" aria-pressed="true" title="Overleaf 风格工作区 A/B + 右侧实时 PDF 预览">论文编辑</button>
           <button type="button" data-read-mode="translate" aria-pressed="false" title="左中文定稿（支持锁定）· 右英文 LaTeX 翻译与结构校验">中英翻译</button>
-          <button type="button" data-read-mode="studio" aria-pressed="false" title="聚焦单节三栏精修、逐段采用与批注">单节精修</button>
           <button type="button" data-read-mode="rebuttal" aria-pressed="false" title="审稿意见与回复工作台">审稿回复</button>
         </div>
 
@@ -253,8 +252,18 @@
         <nav class="section-nav" id="section-nav" role="tablist" aria-label="论文章节导航"></nav>
 
         <div class="section-bar-right">
-          <!-- Full-Paper Tri-Column Contextual Controls -->
-          <div class="fp-inline-controls" id="fp-tri-controls">
+          <!-- Overleaf A/B + PDF Editor Contextual Controls -->
+          <div class="fp-inline-controls" id="ov-bar-controls">
+            <div class="fp-seg" id="ov-lang-seg" role="group" aria-label="编辑语言">
+              <button type="button" data-ov-lang="zh" aria-pressed="true">中文</button>
+              <button type="button" data-ov-lang="en" aria-pressed="false">English</button>
+            </div>
+            <button type="button" class="chip-toggle" id="ov-tog-pane-a" aria-pressed="true" title="显示或收起左侧「工作区 A（基准版本）」">工作区 A</button>
+            <button type="button" class="chip-toggle" id="ov-tog-diff" aria-pressed="true" title="在工作区 A 与右侧实时 PDF 预览中标出相对 A 的修改">A↔B 差异</button>
+          </div>
+
+          <!-- Hidden compatibility handles for legacy full-paper tri-col -->
+          <div class="fp-inline-controls" id="fp-tri-controls" hidden>
             <div class="fp-seg" id="fp-col-seg" role="group" aria-label="显示列">
               <button type="button" data-fp-col="orig" aria-pressed="false">原稿</button>
               <button type="button" data-fp-col="ai" aria-pressed="false">拟改</button>
@@ -277,10 +286,15 @@
             <button type="button" class="btn btn-subtle" id="btn-batch-trans-prompt" title="复制当前待译或已锁中文段落的批量中译英提示词">复制批量翻译指令</button>
           </div>
 
-          <!-- Shared Render Toggle & Lock Progress -->
+          <!-- Shared Controls + Appearance Switcher -->
           <div class="fp-inline-controls" id="fp-shared-controls">
             <button type="button" class="chip-toggle" id="fp-tog-clean-tex" aria-pressed="true" title="渲染公式、引文编号与图表（关闭查看原始 LaTeX）">渲染 LaTeX</button>
             <span class="lock-progress-pill" id="fp-lock-progress" title="已锁定中文定稿的章节进度">已锁 0/0</span>
+            <div class="fp-seg theme-seg" id="theme-switcher-seg" role="group" aria-label="阅读外观">
+              <button type="button" data-theme-choice="light" aria-pressed="true" title="精瓷白"><span class="theme-dot dot-light" aria-hidden="true"></span><span>瓷白</span></button>
+              <button type="button" data-theme-choice="warm" aria-pressed="false" title="暖宣纸"><span class="theme-dot dot-warm" aria-hidden="true"></span><span>暖纸</span></button>
+              <button type="button" data-theme-choice="dark" aria-pressed="false" title="深空暗"><span class="theme-dot dot-dark" aria-hidden="true"></span><span>深暗</span></button>
+            </div>
           </div>
 
           <!-- Single-Section Progress -->
@@ -304,10 +318,148 @@
       </div>
 
       <!-- ================================================================== -->
-      <!-- FULL-PAPER CONTINUOUS EDITORIAL SHEET (TRI-COL & BILINGUAL TRANS)  -->
+      <!-- OVERLEAF-STYLE SPLIT WORKBENCH: WORKSPACE A | WORKSPACE B | PDF    -->
       <!-- ================================================================== -->
-      <section class="fp-reader" id="fullpaper-reader" aria-label="全文稿纸阅读与编辑区">
-        <article class="fp-sheet" id="fp-sheet" data-cols="tri" data-lang="zh" data-fp-mode="tri">
+      <section class="ov-workbench" id="ov-workbench" aria-label="Overleaf 风格工作区 A/B 与右侧 PDF 预览">
+        <!-- PANE 1: WORKSPACE A (Pinned / Decided Baseline Version, Collapsible) -->
+        <aside class="ov-pane ov-pane-a" id="ov-pane-a" aria-label="工作区 A 基准版本">
+          <div class="ov-pane-head">
+            <div class="ov-pane-head-left">
+              <span class="ov-badge ov-badge-a">A</span>
+              <span class="ov-pane-title">定版基准</span>
+              <select class="ov-select" id="ov-a-select" aria-label="选择工作区 A 基准版本" title="选择工作区 A 显示的定版快照或原始初稿"></select>
+            </div>
+            <div class="ov-pane-head-right">
+              <button type="button" class="btn btn-sm btn-quiet" id="btn-ov-a-to-b" title="将工作区 A 当前节内容恢复到工作区 B（支持撤销）">恢复到 B</button>
+              <button type="button" class="btn btn-sm btn-quiet ov-icon-btn" id="btn-ov-close-a" aria-label="收起工作区 A" title="收起工作区 A，专注 B + PDF 两栏">×</button>
+            </div>
+          </div>
+          <div class="ov-a-scroll" id="ov-a-scroll">
+            <div class="ov-code-readonly" id="ov-a-body"></div>
+          </div>
+          <div class="ov-pane-foot">
+            <span id="ov-a-diff-stat" class="ov-foot-stat">只读基准参考</span>
+            <button type="button" class="btn btn-sm btn-quiet" id="btn-ov-copy-a" title="复制工作区 A 当前节文本">复制 A</button>
+          </div>
+        </aside>
+
+        <div class="ov-resizer" id="ov-resizer-ab" role="separator" aria-orientation="vertical" aria-label="拖动调整工作区 A 与 B 宽度" tabindex="0"></div>
+
+        <!-- PANE 2: WORKSPACE B (Active Overleaf-Style Text Editor with Line Numbers) -->
+        <section class="ov-pane ov-pane-b" id="ov-pane-b" aria-label="工作区 B 当前修改编辑器">
+          <div class="ov-pane-head">
+            <div class="ov-pane-head-left">
+              <span class="ov-badge ov-badge-b">B</span>
+              <div class="ov-sec-nav-group">
+                <button type="button" class="btn btn-sm btn-quiet ov-step-btn" id="btn-ov-prev-sec" aria-label="上一节" title="上一节">‹</button>
+                <select class="ov-select ov-sec-select" id="ov-sec-select" aria-label="切换当前编辑章节"></select>
+                <button type="button" class="btn btn-sm btn-quiet ov-step-btn" id="btn-ov-next-sec" aria-label="下一节" title="下一节">›</button>
+              </div>
+            </div>
+            <div class="ov-pane-head-right">
+              <button type="button" class="btn btn-lock-toggle" id="btn-ov-zh-lock" aria-pressed="false" title="锁定当前节中文定稿（变暗不可修改）">
+                <svg class="icon icon-xs" viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="9" width="11" height="7.5" rx="2"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg>
+                <span id="ov-zh-lock-label">锁定中文</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-subtle" id="btn-ov-save-a" title="将当前工作区 B 的全文内容定格存为基准版本 A">存为 A</button>
+              <button type="button" class="btn btn-sm btn-quiet" id="btn-ov-approve" title="标为已确认，加入推送清单">确认</button>
+              <button type="button" class="btn btn-sm btn-quiet" id="btn-ov-font-mode" aria-pressed="true" title="切换 Overleaf 等宽代码字体 / 学术衬线排版字体">等宽</button>
+            </div>
+          </div>
+
+          <div class="ov-lock-notice" id="ov-b-lock-notice" hidden>
+            <span>当前章节中文已定稿锁定，编辑区已变暗防误改。可点击右上角「解锁中文」，或切换至 <strong>English</strong> 编辑英文译稿。</span>
+          </div>
+
+          <div class="ov-editor-wrap" id="ov-editor-wrap">
+            <div class="ov-gutter" id="ov-b-gutter" aria-hidden="true">1</div>
+            <textarea id="ov-b-editor" class="ov-textarea is-mono" spellcheck="false" placeholder="在这里像 Overleaf 一样直接编辑当前版本 B，右侧 PDF 排版预览会随输入即时刷新…"></textarea>
+          </div>
+
+          <div class="ov-note-drawer" id="ov-note-drawer" hidden>
+            <div class="ov-note-drawer-head">
+              <span>当前章节审阅批注（自动保存）</span>
+              <button type="button" class="btn btn-sm btn-quiet" id="btn-ov-note-close">收起</button>
+            </div>
+            <textarea id="ov-b-note" class="ov-note-ta" rows="2" placeholder="记下本节的修改说明或待核验数据…"></textarea>
+          </div>
+
+          <div class="ov-pane-foot">
+            <div class="ov-foot-left">
+              <span id="ov-cursor-pos" class="ov-foot-mono">行 1 · 列 1</span>
+              <span class="ov-foot-sep">·</span>
+              <span id="ov-b-count" class="ov-foot-mono">0 字</span>
+              <span class="integrity-pill ok" id="ov-en-integrity" hidden>锚点完整</span>
+              <button type="button" class="sync-pill" id="ov-sync-badge" hidden title="中文已改动，点击前往中英翻译视图同步英文">待译英文</button>
+            </div>
+            <div class="ov-foot-right">
+              <button type="button" class="btn btn-sm btn-quiet" id="btn-ov-copy-b">复制 B</button>
+              <button type="button" class="btn btn-sm btn-quiet" id="btn-ov-note-toggle" aria-pressed="false">批注</button>
+            </div>
+          </div>
+        </section>
+
+        <div class="ov-resizer" id="ov-resizer-bp" role="separator" aria-orientation="vertical" aria-label="拖动调整工作区 B 与 PDF 预览宽度" tabindex="0"></div>
+
+        <!-- PANE 3: LIVE EDITED PDF PREVIEW + COMPILED LATEX PDF (Overleaf Right Pane) -->
+        <section class="ov-pane ov-pane-pdf" id="ov-pane-pdf" aria-label="右侧 PDF 编辑效果预览">
+          <div class="ov-pane-head">
+            <div class="ov-pane-head-left">
+              <div class="fp-seg" id="ov-pdf-mode-seg" role="group" aria-label="PDF 预览模式">
+                <button type="button" data-pdf-mode="live" aria-pressed="true" title="按论文版式 0ms 实时排版工作区 B 的当前内容（公式/插图/三线表即改即看）">实时排版 PDF</button>
+                <button type="button" data-pdf-mode="compiled" aria-pressed="false" title="查看 LaTeX 编译器生成的真实 PDF 文件">编译原版 PDF</button>
+              </div>
+            </div>
+            <div class="ov-pane-head-right">
+              <div class="ov-live-pdf-tools" id="ov-live-pdf-tools">
+                <div class="mini-seg" id="ov-pdf-scope-seg" role="group" aria-label="排版范围">
+                  <button type="button" data-pdf-scope="all" aria-pressed="true">全篇</button>
+                  <button type="button" data-pdf-scope="current" aria-pressed="false">当前节</button>
+                </div>
+                <div class="ov-zoom-group" role="group" aria-label="缩放">
+                  <button type="button" class="btn btn-sm btn-quiet ov-zoom-btn" id="ov-zoom-out" aria-label="缩小" title="缩小">−</button>
+                  <span class="ov-zoom-label" id="ov-zoom-label">100%</span>
+                  <button type="button" class="btn btn-sm btn-quiet ov-zoom-btn" id="ov-zoom-in" aria-label="放大" title="放大">+</button>
+                </div>
+              </div>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-ov-compile-pdf" title="触发 LaTeX 编译并刷新右侧原版 PDF">
+                <svg class="icon icon-xs" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.2 10a6.2 6.2 0 1 1-1.6-4.2M16.2 3.8v3.2H13"/></svg>
+                <span>编译刷新</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="ov-pdf-stage" id="ov-pdf-stage">
+            <!-- Mode A: Instant Live Typeset Paper Sheet (WYSIWYG PDF Appearance) -->
+            <div class="ov-live-pdf-scroll" id="ov-live-pdf-view">
+              <article class="ov-paper-page" id="ov-paper-page">
+                <header class="ov-paper-masthead">
+                  <div class="ov-paper-kicker" id="ov-paper-venue">IEEE Transactions on Cybernetics</div>
+                  <h1 class="ov-paper-title" id="ov-paper-title">Paper Workbench</h1>
+                  <div class="ov-paper-meta" id="ov-paper-meta"></div>
+                </header>
+                <div class="ov-paper-body" id="ov-paper-body"></div>
+              </article>
+            </div>
+
+            <!-- Mode B: Real Compiled LaTeX PDF Viewer -->
+            <div class="ov-compiled-pdf-wrap" id="ov-compiled-pdf-view" hidden>
+              <iframe id="ov-compiled-pdf-frame" class="ov-compiled-pdf-frame" title="Compiled LaTeX PDF"></iframe>
+              <div class="ov-compiled-pdf-empty" id="ov-compiled-pdf-empty" hidden>
+                <h2>尚未生成编译原版 PDF</h2>
+                <p>你可以先在「实时排版 PDF」中即时预览编辑效果，或点击上方「编译刷新」生成最新 LaTeX PDF。</p>
+                <button type="button" class="btn btn-primary" id="btn-ov-compile-empty">立即编译 PDF</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- BILINGUAL TRANSLATION EDITORIAL SHEET                              -->
+      <!-- ================================================================== -->
+      <section class="fp-reader" id="fullpaper-reader" aria-label="中英翻译对照阅读与编辑区" hidden>
+        <article class="fp-sheet" id="fp-sheet" data-cols="tri" data-lang="zh" data-fp-mode="translate">
           <!-- Hidden compatibility handles -->
           <div class="fp-sheet-head" hidden>
             <h1 class="fp-sheet-title" id="fp-sheet-title">Paper Workbench</h1>
@@ -318,19 +470,12 @@
             </div>
           </div>
 
-          <!-- Airy Apple Editorial Masthead (Scrolls Naturally Above Sticky Column Headers) -->
+          <!-- Airy Apple Editorial Masthead (Translation View) -->
           <header class="fp-masthead" id="fp-masthead">
             <div class="fp-masthead-left">
               <h1 class="fp-masthead-title" id="fp-masthead-title">Paper Workbench</h1>
               <span class="fp-masthead-venue" id="fp-masthead-venue">LaTeX Manuscript</span>
               <span class="fp-masthead-stats" id="fp-masthead-stats"></span>
-            </div>
-            <div class="fp-masthead-right">
-              <div class="fp-seg theme-seg" id="theme-switcher-seg" role="group" aria-label="阅读外观">
-                <button type="button" data-theme-choice="light" aria-pressed="true" title="精瓷白 · Apple Porcelain"><span class="theme-dot dot-light" aria-hidden="true"></span><span>精瓷白</span></button>
-                <button type="button" data-theme-choice="warm" aria-pressed="false" title="暖宣纸 · 护眼长文阅读"><span class="theme-dot dot-warm" aria-hidden="true"></span><span>暖宣纸</span></button>
-                <button type="button" data-theme-choice="dark" aria-pressed="false" title="深空暗 · 夜间专注"><span class="theme-dot dot-dark" aria-hidden="true"></span><span>深空暗</span></button>
-              </div>
             </div>
           </header>
 
@@ -1479,6 +1624,6 @@
   <button type="button" class="toast-undo-btn" id="toast-undo-btn" hidden>撤销</button>
 </div>
 <script src="/katex.min.js?v=0.16.22"></script>
-<script src="/app.js?v=4.0.0"></script>
+<script src="/app.js?v=5.0.0"></script>
 </body>
 </html>

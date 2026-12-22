@@ -63,11 +63,29 @@
     activeSection: 'all',
     activeId: '',
     revFilter: 'all',
-    fullPaperMode: readPref('pw:fullPaperMode', '1') !== '0', // true = continuous sheet | false = single-section studio
-    fpSubMode: readPref('pw:fpSubMode', 'tri') === 'translate' ? 'translate' : 'tri', // tri | translate
+    revisionView: readPref('pw:revisionView', 'editor') === 'translate' ? 'translate' : 'editor', // editor (Overleaf A/B + PDF) | translate
+    ovShowPaneA: readPref('pw:ovShowPaneA', '1') !== '0',
+    ovShowDiff: readPref('pw:ovShowDiff', '1') !== '0',
+    ovLang: readPref('pw:ovLang', 'zh') === 'en' ? 'en' : 'zh',
+    ovFontMono: readPref('pw:ovFontMono', '1') !== '0',
+    ovPdfMode: readPref('pw:ovPdfMode', 'live') === 'compiled' ? 'compiled' : 'live', // live | compiled
+    ovPdfScope: readPref('pw:ovPdfScope', 'all') === 'current' ? 'current' : 'all', // all | current
+    ovZoom: Math.min(140, Math.max(75, Number(readPref('pw:ovZoom', '100')) || 100)),
+    ovNoteOpen: false,
+    ovWidths: (() => {
+      try {
+        const parsed = JSON.parse(readPref('pw:ovWidths', '[24,36,40]'));
+        if (Array.isArray(parsed) && parsed.length === 3) return parsed;
+      } catch (_) {}
+      return [24, 36, 40];
+    })(),
+    ovLiveTimer: null,
+    ovCompiledLoadedKey: '',
+    fullPaperMode: true,
+    fpSubMode: 'translate',
     fpTransFilter: 'all', // all | pending | locked
-    fpColMode: readPref('pw:fpColMode', 'tri'), // orig | ai | final | tri
-    fpLang: readPref('pw:fpLang', 'zh') === 'en' ? 'en' : 'zh', // zh | en
+    fpColMode: readPref('pw:fpColMode', 'tri'),
+    fpLang: readPref('pw:fpLang', 'zh') === 'en' ? 'en' : 'zh',
     fpScrollObserver: null,
     fpTransDiffMap: {}, // itemId -> boolean (show diff vs orig_en in translate view)
     hubDirSearch: '',
@@ -187,8 +205,8 @@
   }
 
   const SLIDING_SEG_IDS = [
-    'topbar-paper-tabs', 'top-read-seg', 'fp-col-seg', 'fp-lang-seg',
-    'fp-trans-filter-seg', 'theme-switcher-seg', 'mode-switcher',
+    'topbar-paper-tabs', 'top-read-seg', 'ov-lang-seg', 'ov-pdf-mode-seg', 'ov-pdf-scope-seg',
+    'fp-col-seg', 'fp-lang-seg', 'fp-trans-filter-seg', 'theme-switcher-seg', 'mode-switcher',
     'view-segment', 'lang-segment', 'filter-segment',
     'zh-final-mode', 'en-final-mode',
     'reb-filter-control', 'reb-lang-control', 'reb-editor-mode-control',
@@ -304,41 +322,59 @@
       $('topbar-rail-label').hidden = false;
     }
 
-    const isFp = app.mode === 'revision' && app.fullPaperMode;
-    const isTrans = isFp && app.fpSubMode === 'translate';
-    $('app-shell').classList.toggle('is-fullpaper-mode', isFp);
-    $('fullpaper-reader').hidden = !isFp;
-    $('workspace').hidden = isFp;
+    const isEditor = app.mode === 'revision' && app.revisionView === 'editor';
+    const isTrans = app.mode === 'revision' && app.revisionView === 'translate';
+    $('app-shell').classList.toggle('is-fullpaper-mode', isTrans);
+    $('ov-workbench').hidden = !isEditor;
+    $('fullpaper-reader').hidden = !isTrans;
+    $('workspace').hidden = true;
 
-    const showStageBar = !isFp || app.stageBarOpen;
+    const showStageBar = app.mode === 'revision' && app.stageBarOpen;
     $('stage-bar').hidden = !showStageBar;
     const stBtn = $('btn-toggle-stage-bar');
     if (stBtn) {
-      stBtn.hidden = !isFp;
+      stBtn.hidden = app.mode !== 'revision';
       stBtn.setAttribute('aria-pressed', String(app.stageBarOpen));
     }
 
-    // Unified topbar 4-way mode pill
+    // Unified topbar 3-way mode pill (Overleaf Editor | Bilingual Translation | Rebuttal)
     const activeReadMode = app.mode === 'rebuttal'
       ? 'rebuttal'
-      : (!app.fullPaperMode ? 'studio' : (app.fpSubMode === 'translate' ? 'translate' : 'full'));
+      : (isTrans ? 'translate' : 'editor');
     updateSegment($('top-read-seg'), 'readMode', activeReadMode);
-    updateSegment($('fp-view-seg'), 'fpView', app.fullPaperMode ? 'full' : 'studio');
+    updateSegment($('ov-lang-seg'), 'ovLang', app.ovLang);
+    updateSegment($('ov-pdf-mode-seg'), 'pdfMode', app.ovPdfMode);
+    updateSegment($('ov-pdf-scope-seg'), 'pdfScope', app.ovPdfScope);
+    updateSegment($('fp-view-seg'), 'fpView', 'full');
     updateSegment($('fp-col-seg'), 'fpCol', app.fpColMode);
     updateSegment($('fp-lang-seg'), 'fpLang', app.fpLang);
     updateSegment($('fp-trans-filter-seg'), 'transFilter', app.fpTransFilter);
     $('fp-tog-clean-tex').setAttribute('aria-pressed', String(app.cleanTex));
+    $('ov-tog-pane-a').setAttribute('aria-pressed', String(app.ovShowPaneA));
+    $('ov-tog-diff').setAttribute('aria-pressed', String(app.ovShowDiff));
 
-    $('fp-tri-controls').hidden = !isFp || isTrans;
+    $('ov-bar-controls').hidden = !isEditor;
+    $('fp-tri-controls').hidden = true;
     $('fp-trans-controls').hidden = !isTrans;
-    $('fp-shared-controls').hidden = !isFp;
-    $('studio-overall-progress').hidden = isFp;
+    $('fp-shared-controls').hidden = app.mode !== 'revision';
+    $('studio-overall-progress').hidden = true;
+    $('btn-pdf').hidden = isEditor; // Right pane already embeds PDF directly in editor mode!
 
-    $('fp-cols-head').hidden = isTrans;
+    $('fp-cols-head').hidden = true;
     $('fp-trans-cols-head').hidden = !isTrans;
-    $('fp-sheet').dataset.cols = isTrans ? 'tri' : app.fpColMode;
+    $('fp-sheet').dataset.cols = 'tri';
     $('fp-sheet').dataset.lang = app.fpLang;
-    $('fp-sheet').dataset.fpMode = isTrans ? 'translate' : 'tri';
+    $('fp-sheet').dataset.fpMode = 'translate';
+
+    // Apply Overleaf Pane A visibility & saved column widths
+    const wb = $('ov-workbench');
+    wb.classList.toggle('hide-pane-a', !app.ovShowPaneA);
+    wb.style.setProperty('--ov-w-a', `${app.ovWidths[0]}fr`);
+    wb.style.setProperty('--ov-w-b', `${app.ovWidths[1]}fr`);
+    wb.style.setProperty('--ov-w-pdf', `${app.ovWidths[2]}fr`);
+    $('ov-live-pdf-tools').hidden = app.ovPdfMode !== 'live';
+    $('ov-live-pdf-view').hidden = app.ovPdfMode !== 'live';
+    $('ov-compiled-pdf-view').hidden = app.ovPdfMode !== 'compiled';
 
     const wsEl = $('workspace');
     wsEl.classList.toggle('sidebar-collapsed', app.sidebarCollapsed);
@@ -2053,10 +2089,10 @@
           </button>
           <div class="hub-paper-sub">${escHtml(shortVenue)}</div>
           <div class="hub-paper-pills">
-            <button type="button" class="hub-paper-pill ${isAct && app.fullPaperMode && app.fpSubMode === 'tri' ? 'is-on' : ''}" data-hub-open-full="${escHtml(w.id)}">全文</button>
-            <button type="button" class="hub-paper-pill ${isAct && app.fullPaperMode && app.fpSubMode === 'translate' ? 'is-on' : ''}" data-hub-open-trans="${escHtml(w.id)}">翻译</button>
-            <button type="button" class="hub-paper-pill ${isAct && !app.fullPaperMode ? 'is-on' : ''}" data-hub-open-studio="${escHtml(w.id)}">单节</button>
-            <button type="button" class="hub-paper-pill" data-hub-open-pdf="${escHtml(w.id)}">PDF</button>
+            <button type="button" class="hub-paper-pill ${isAct && app.revisionView === 'editor' ? 'is-on' : ''}" data-hub-open-full="${escHtml(w.id)}">编辑</button>
+            <button type="button" class="hub-paper-pill ${isAct && app.revisionView === 'translate' ? 'is-on' : ''}" data-hub-open-trans="${escHtml(w.id)}">翻译</button>
+            <button type="button" class="hub-paper-pill" data-hub-open-studio="${escHtml(w.id)}">原版PDF</button>
+            <button type="button" class="hub-paper-pill" data-hub-open-pdf="${escHtml(w.id)}">弹窗PDF</button>
           </div>
           ${chapsHtml}
         </div>
@@ -2291,17 +2327,424 @@
     ta.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ta.blur(); } });
   }
 
+  // =========================================================================
+  // OVERLEAF-STYLE SPLIT WORKBENCH: WORKSPACE A | WORKSPACE B | PDF PREVIEW
+  // =========================================================================
+  function getVersionASourceSnapshot() {
+    const activeA = app.revState?.activeVersionA || (app.revState?.baselineSnapshot ? 'baseline' : 'orig');
+    if (activeA === 'orig') return null;
+    const hist = app.revState?.versionSnapshots || [];
+    const hit = hist.find((s) => s.id === activeA);
+    if (hit) return hit;
+    return app.revState?.baselineSnapshot || null;
+  }
+
+  function getVersionAText(item, langKey) {
+    if (!item) return '';
+    const isEn = langKey === 'en';
+    const snap = getVersionASourceSnapshot();
+    const rec = snap?.items?.[item.id];
+    if (rec) {
+      const val = isEn ? rec.rev_en : rec.rev_zh;
+      if (typeof val === 'string') return val;
+    }
+    return isEn ? (item.orig_en || '') : getEffectiveOrigZh(item);
+  }
+
+  function renderOvVersionASelect() {
+    const sel = $('ov-a-select');
+    if (!sel) return;
+    const activeA = app.revState?.activeVersionA || (app.revState?.baselineSnapshot ? 'baseline' : 'orig');
+    const hist = [...(app.revState?.versionSnapshots || [])];
+    const base = app.revState?.baselineSnapshot;
+    if (base && !hist.some((s) => s.id === base.id)) {
+      hist.unshift({ ...base, id: base.id || 'baseline' });
+    }
+    const opts = [];
+    for (const s of hist) {
+      const sid = s.id || 'baseline';
+      opts.push(`<option value="${escHtml(sid)}" ${activeA === sid || (activeA === 'baseline' && sid === (base?.id || 'baseline')) ? 'selected' : ''}>${escHtml(s.label || '已定基准 A')}</option>`);
+    }
+    opts.push(`<option value="orig" ${activeA === 'orig' || !hist.length ? 'selected' : ''}>原始初稿（原稿）</option>`);
+    sel.innerHTML = opts.join('');
+  }
+
+  function renderOvSectionSelect() {
+    const sel = $('ov-sec-select');
+    if (!sel) return;
+    const items = app.manuscript?.items || [];
+    if (!items.length) {
+      sel.innerHTML = '<option value="">无章节</option>';
+      return;
+    }
+    if (!items.some((x) => x.id === app.activeId)) app.activeId = items[0].id;
+    sel.innerHTML = items.map((it) => {
+      const st = getRevItemState(it.id);
+      const shortTitle = (it.title || '').includes(' · ') ? it.title.split(' · ')[0] : (it.title || '');
+      const lockMark = st.zhLocked ? '🔒 ' : '';
+      return `<option value="${escHtml(it.id)}" ${it.id === app.activeId ? 'selected' : ''}>${lockMark}${escHtml(it.code)} · ${escHtml(shortTitle)}</option>`;
+    }).join('');
+    const idx = items.findIndex((x) => x.id === app.activeId);
+    $('btn-ov-prev-sec').disabled = idx <= 0;
+    $('btn-ov-next-sec').disabled = idx < 0 || idx >= items.length - 1;
+  }
+
+  let ovGutterMirror = null;
+  function syncOvGutter() {
+    const ta = $('ov-b-editor');
+    const gutter = $('ov-b-gutter');
+    if (!ta || !gutter) return;
+    const lines = (ta.value || '').split('\n');
+    const cs = getComputedStyle(ta);
+    const padL = parseFloat(cs.paddingLeft) || 0;
+    const padR = parseFloat(cs.paddingRight) || 0;
+    const innerW = Math.max(80, ta.clientWidth - padL - padR);
+    if (!ovGutterMirror) {
+      ovGutterMirror = document.createElement('div');
+      ovGutterMirror.className = 'ov-gutter-mirror';
+      ovGutterMirror.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(ovGutterMirror);
+    }
+    ovGutterMirror.style.width = `${innerW}px`;
+    ovGutterMirror.style.fontFamily = cs.fontFamily;
+    ovGutterMirror.style.fontSize = cs.fontSize;
+    ovGutterMirror.style.lineHeight = cs.lineHeight;
+    ovGutterMirror.style.letterSpacing = cs.letterSpacing;
+    ovGutterMirror.innerHTML = lines.map((ln) => `<div>${escHtml(ln) || '&nbsp;'}</div>`).join('');
+    const rows = ovGutterMirror.children;
+    const fallbackH = parseFloat(cs.lineHeight) || 23;
+    const html = [];
+    for (let i = 0; i < lines.length; i++) {
+      const h = rows[i] ? Math.max(fallbackH, rows[i].getBoundingClientRect().height) : fallbackH;
+      html.push(`<span class="ov-gutter-num" style="height:${h.toFixed(2)}px;line-height:${fallbackH.toFixed(2)}px">${i + 1}</span>`);
+    }
+    gutter.innerHTML = html.join('');
+    gutter.scrollTop = ta.scrollTop;
+  }
+
+  function updateOvCursorPos() {
+    const ta = $('ov-b-editor');
+    const posEl = $('ov-cursor-pos');
+    if (!ta || !posEl) return;
+    const pos = ta.selectionStart || 0;
+    const before = ta.value.slice(0, pos);
+    const parts = before.split('\n');
+    posEl.textContent = `行 ${parts.length} · 列 ${parts[parts.length - 1].length + 1}`;
+  }
+
+  function renderOvPaneA() {
+    const body = $('ov-a-body');
+    const stat = $('ov-a-diff-stat');
+    if (!body) return;
+    const it = getRevItem(app.activeId);
+    if (!it) {
+      body.innerHTML = '';
+      if (stat) stat.textContent = '无内容';
+      return;
+    }
+    const isEn = app.ovLang === 'en';
+    const st = getRevItemState(it.id);
+    const textA = getVersionAText(it, app.ovLang);
+    const textB = isEn ? st.rev_en : st.rev_zh;
+
+    body.classList.toggle('is-serif', !app.ovFontMono);
+    const linesA = textA.split('\n');
+    if (!app.ovShowDiff || textA.trim() === textB.trim()) {
+      body.innerHTML = linesA.map((ln, idx) =>
+        `<div class="ov-code-line"><span class="ov-ln">${idx + 1}</span><span class="ov-line-txt">${escHtml(ln) || ' '}</span></div>`
+      ).join('');
+      if (stat) stat.textContent = textA.trim() === textB.trim() ? '工作区 B 与基准 A 完全一致' : '只读基准参考（差异标红已关闭）';
+      return;
+    }
+
+    const d = renderDiffViews(textA, textB, isEn);
+    // Split rendered original diff HTML by newlines while keeping line numbers
+    const rawLines = [];
+    let curLine = '';
+    for (const op of d.ops) {
+      if (op.type === 'add') continue;
+      const chunks = op.text.split('\n');
+      for (let c = 0; c < chunks.length; c++) {
+        if (c > 0) { rawLines.push(curLine); curLine = ''; }
+        if (!chunks[c]) continue;
+        const safe = escHtml(chunks[c]);
+        curLine += op.type === 'del' ? `<span class="diff-del">${safe}</span>` : safe;
+      }
+    }
+    rawLines.push(curLine);
+    body.innerHTML = rawLines.map((htmlLn, idx) => {
+      const hasDiff = htmlLn.includes('class="diff-del"');
+      return `<div class="ov-code-line ${hasDiff ? 'has-diff' : ''}"><span class="ov-ln">${idx + 1}</span><span class="ov-line-txt">${htmlLn || ' '}</span></div>`;
+    }).join('');
+    if (stat) {
+      stat.innerHTML = `相对 A：<span class="stat-red">删改 ${d.delChars}</span> · <span class="stat-bold">新增 ${d.addChars}</span>`;
+    }
+  }
+
+  function renderOvEditorB() {
+    const it = getRevItem(app.activeId);
+    const ta = $('ov-b-editor');
+    if (!it || !ta) return;
+    const isEn = app.ovLang === 'en';
+    const st = getRevItemState(it.id);
+    const curVal = isEn ? st.rev_en : st.rev_zh;
+    const isLocked = !isEn && st.zhLocked;
+
+    renderOvVersionASelect();
+    renderOvSectionSelect();
+
+    $('ov-pane-b').classList.toggle('is-zh-locked', isLocked);
+    $('ov-b-lock-notice').hidden = !isLocked;
+    ta.readOnly = isLocked;
+    ta.lang = isEn ? 'en' : 'zh-CN';
+    ta.spellcheck = isEn;
+    ta.classList.toggle('is-mono', app.ovFontMono);
+    ta.classList.toggle('is-serif', !app.ovFontMono);
+    $('btn-ov-font-mode').setAttribute('aria-pressed', String(app.ovFontMono));
+    $('btn-ov-font-mode').textContent = app.ovFontMono ? '等宽' : '衬线';
+
+    if (document.activeElement !== ta || ta.dataset.boundKey !== `${it.id}:${app.ovLang}`) {
+      ta.value = curVal;
+      ta.dataset.boundKey = `${it.id}:${app.ovLang}`;
+      ta.scrollTop = 0;
+    }
+    syncOvGutter();
+    updateOvCursorPos();
+
+    // Lock button, Approve button, Restore from A button
+    const lockBtn = $('btn-ov-zh-lock');
+    lockBtn.setAttribute('aria-pressed', String(st.zhLocked));
+    $('ov-zh-lock-label').textContent = st.zhLocked ? '已锁 · 解锁' : '锁定中文';
+    $('btn-ov-a-to-b').disabled = isLocked;
+    $('btn-ov-approve').textContent = (st.status === 'approved' || st.status === 'pushed') ? '已确认 ✓' : '确认';
+    $('btn-ov-approve').setAttribute('aria-pressed', String(st.status === 'approved' || st.status === 'pushed'));
+
+    // Footer metrics & integrity
+    $('ov-b-count').textContent = countTextUnits(curVal, isEn);
+    const integ = checkLatexIntegrity(it.orig_en, st.rev_en);
+    const integEl = $('ov-en-integrity');
+    integEl.hidden = !isEn || (!integ.hasAnchors && integ.ok);
+    integEl.className = `integrity-pill ${integ.ok ? 'ok' : 'warn'}`;
+    integEl.textContent = integ.ok ? '锚点完整' : `缺 ${integ.issueCount} 锚点`;
+    integEl.title = integ.summary;
+
+    $('ov-sync-badge').hidden = !st.zhNeedsEnSync;
+    $('ov-note-drawer').hidden = !app.ovNoteOpen;
+    $('btn-ov-note-toggle').setAttribute('aria-pressed', String(app.ovNoteOpen));
+    $('btn-ov-note-toggle').textContent = st.ownerNote.trim() ? '批注 •' : '批注';
+    if (document.activeElement !== $('ov-b-note')) $('ov-b-note').value = st.ownerNote || '';
+  }
+
+  function renderOvPaperSectionInner(it) {
+    const isEn = app.ovLang === 'en';
+    const st = getRevItemState(it.id);
+    const textA = getVersionAText(it, app.ovLang);
+    const textB = isEn ? st.rev_en : st.rev_zh;
+    if (app.ovShowDiff && textA.trim() !== textB.trim()) {
+      const d = renderDiffViews(textA, textB, isEn);
+      return d.revHtml || formatFragment(textB, isEn);
+    }
+    return formatFragment(textB, isEn);
+  }
+
+  function refreshOvCompiledPdfFrame(forceReload = false) {
+    const frame = $('ov-compiled-pdf-frame');
+    const empty = $('ov-compiled-pdf-empty');
+    if (!frame || !empty) return;
+    const hasPdf = Boolean(app.latex?.hasCachedPdf);
+    frame.hidden = !hasPdf;
+    empty.hidden = hasPdf;
+    if (!hasPdf) {
+      frame.removeAttribute('src');
+      app.ovCompiledLoadedKey = '';
+      return;
+    }
+    const wsKey = `${app.workspaces?.activeId || 'default'}:${app.revState?.lastCompile?.finishedAt || 'init'}`;
+    if (forceReload || app.ovCompiledLoadedKey !== wsKey) {
+      app.ovCompiledLoadedKey = wsKey;
+      frame.src = `/api/latex/pdf?ws=${encodeURIComponent(app.workspaces?.activeId || 'default')}&t=${Date.now()}#view=FitH`;
+    }
+  }
+
+  function renderOvPdfPreview(scrollActiveIntoView = false) {
+    const ms = app.manuscript;
+    if (!ms) return;
+    $('ov-zoom-label').textContent = `${app.ovZoom}%`;
+    const pageEl = $('ov-paper-page');
+    if (pageEl) {
+      pageEl.style.fontSize = `${(app.ovZoom / 100).toFixed(2)}em`;
+      pageEl.style.maxWidth = `${Math.round(780 * (app.ovZoom / 100))}px`;
+    }
+
+    if (app.ovPdfMode === 'compiled') {
+      refreshOvCompiledPdfFrame(false);
+      return;
+    }
+
+    const items = ms.items || [];
+    const lockedCnt = items.filter((it) => getRevItemState(it.id).zhLocked).length;
+    const snap = getVersionASourceSnapshot();
+    $('ov-paper-venue').textContent = ms.targetVenue || 'LaTeX Manuscript';
+    $('ov-paper-title').textContent = ms.paperTitle || ms.brandName || 'Paper Workbench';
+    $('ov-paper-meta').textContent = `${app.ovLang === 'en' ? 'English LaTeX 实时排版' : '中文实时排版'} · 对比基准：${snap ? (snap.label || '基准 A') : '原始初稿'} · 共 ${items.length} 节${lockedCnt ? ` · 已锁 ${lockedCnt} 节` : ''}`;
+
+    const shown = app.ovPdfScope === 'current'
+      ? items.filter((it) => it.id === app.activeId)
+      : (app.activeSection === 'all' ? items : items.filter((it) => it.section === app.activeSection));
+
+    const body = $('ov-paper-body');
+    const enCls = app.ovLang === 'en' ? ' is-en' : '';
+    body.innerHTML = shown.map((it) => {
+      const st = getRevItemState(it.id);
+      const isAct = it.id === app.activeId;
+      const isLocked = app.ovLang === 'zh' && st.zhLocked;
+      const shortTitle = (it.title || '').includes(' · ') ? it.title.split(' · ')[0] : (it.title || '');
+      return `
+        <section class="ov-paper-sec ${isAct ? 'is-active-sec' : ''} ${isLocked ? 'is-zh-locked' : ''}" id="ov-pdf-sec-${escHtml(it.id)}" data-ov-jump-id="${escHtml(it.id)}" title="点击定位到工作区 B 编辑此节">
+          <div class="ov-paper-sec-head">
+            <h2 class="ov-paper-sec-title"><span class="ov-paper-sec-code">${escHtml(it.code)}</span>${escHtml(shortTitle)}</h2>
+            <span class="ov-paper-sec-badges">
+              ${st.zhLocked ? `<span class="locked-state-pill">${ICON_LOCK_CLOSED} 已锁</span>` : ''}
+              ${st.zhNeedsEnSync ? `<span class="sync-pill">待译</span>` : ''}
+            </span>
+          </div>
+          <div class="ov-paper-prose${enCls}" id="ov-pdf-prose-${escHtml(it.id)}">${renderOvPaperSectionInner(it)}</div>
+        </section>
+      `;
+    }).join('');
+
+    if (scrollActiveIntoView && app.activeId) {
+      const target = $(`ov-pdf-sec-${app.activeId}`);
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
+
+  function updateOvLiveSectionFast(itemId) {
+    const it = getRevItem(itemId);
+    if (!it) return;
+    renderOvPaneA();
+    const prose = $(`ov-pdf-prose-${itemId}`);
+    if (prose && app.ovPdfMode === 'live') {
+      prose.innerHTML = renderOvPaperSectionInner(it);
+    }
+  }
+
+  function selectOvSection(itemId, scrollPdf = true) {
+    if (!getRevItem(itemId)) return;
+    app.activeId = itemId;
+    renderOvEditorB();
+    renderOvPaneA();
+    renderHubDirectoryTree();
+    if (app.ovPdfMode === 'live') {
+      if (app.ovPdfScope === 'current') {
+        renderOvPdfPreview(false);
+      } else {
+        document.querySelectorAll('.ov-paper-sec.is-active-sec').forEach((el) => el.classList.remove('is-active-sec'));
+        const target = $(`ov-pdf-sec-${itemId}`);
+        if (target) {
+          target.classList.add('is-active-sec');
+          if (scrollPdf) target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } else {
+          renderOvPdfPreview(scrollPdf);
+        }
+      }
+    }
+  }
+
+  async function saveCurrentBAsVersionA(customLabel = '') {
+    await flushRevSave();
+    const prevActiveA = app.revState?.activeVersionA || 'orig';
+    try {
+      const res = await fetch('/api/revision/snapshot-a', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: customLabel }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '保存基准 A 失败');
+      app.revState = data.revisionState;
+      renderRevisionAll();
+      showToast(`已将当前工作区 B 定格存为「${data.snapshot?.label || '基准 A'}」`, 4200, async () => {
+        await selectVersionA(prevActiveA, true);
+        showToast('已恢复上一次工作区 A 基准选择');
+      });
+    } catch (err) {
+      showToast(`保存基准 A 失败：${err.message}`, 3600);
+    }
+  }
+
+  async function selectVersionA(versionId, silent = false) {
+    try {
+      const res = await fetch('/api/revision/select-a', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ versionId }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '切换基准 A 失败');
+      app.revState = data.revisionState;
+      renderOvEditorB();
+      renderOvPaneA();
+      renderOvPdfPreview(false);
+      if (!silent) showToast(versionId === 'orig' ? '工作区 A 已切回「原始初稿」' : '已切换工作区 A 基准版本');
+    } catch (err) {
+      showToast(`切换基准 A 失败：${err.message}`, 3600);
+    }
+  }
+
+  async function compileAndRefreshRightPdf() {
+    await flushRevSave();
+    const btn = $('btn-ov-compile-pdf');
+    const origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = '编译中…';
+    setSaveStatus('busy', '正在编译 LaTeX PDF…');
+    try {
+      const res = await fetch('/api/latex/compile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '编译失败');
+      if (data.status) app.latex = data.status;
+      else app.latex.hasCachedPdf = true;
+      app.ovPdfMode = 'compiled';
+      savePref('pw:ovPdfMode', 'compiled');
+      applyShellState();
+      refreshOvCompiledPdfFrame(true);
+      setSaveStatus('ok', 'PDF 已更新');
+      showToast(`LaTeX 编译成功（${data.pages || '?'} 页），右侧原版 PDF 已刷新 ✓`, 3500);
+    } catch (err) {
+      setSaveStatus('error', '编译失败');
+      showToast(`编译失败：${err.message}`, 4200);
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+    }
+  }
+
+  function renderOvWorkbench(scrollPdf = false) {
+    if (!app.manuscript) return;
+    const items = app.manuscript.items || [];
+    if (items.length && !items.some((x) => x.id === app.activeId)) {
+      app.activeId = items[0].id;
+    }
+    renderOvEditorB();
+    renderOvPaneA();
+    renderOvPdfPreview(scrollPdf);
+  }
+
   function renderRevisionAll() {
     applyShellState();
     renderRevStats();
     renderWorkflowStage();
     renderRevSections();
     renderHubDirectoryTree();
-    if (app.fullPaperMode) {
+    if (app.revisionView === 'translate') {
       renderFullPaperReader();
     } else {
-      renderRevOutline();
-      renderRevInspector();
+      renderOvWorkbench(false);
     }
   }
 
@@ -3961,19 +4404,23 @@
       }
     });
 
-    // Topbar Paper Tabs + Unified 4-Way Mode Switch + Full-Paper / Translation Events
+    // Topbar Paper Tabs + Unified 3-Way Mode Switch (Overleaf Editor | Translate | Rebuttal)
     const setFullPaperMode = (flag, jumpItemId = '', subMode = null) => {
-      app.fullPaperMode = Boolean(flag);
-      if (subMode) {
-        app.fpSubMode = subMode === 'translate' ? 'translate' : 'tri';
-        savePref('pw:fpSubMode', app.fpSubMode);
+      if (subMode === 'translate') {
+        app.revisionView = 'translate';
+      } else {
+        app.revisionView = 'editor';
       }
-      savePref('pw:fullPaperMode', app.fullPaperMode ? '1' : '0');
+      savePref('pw:revisionView', app.revisionView);
       if (jumpItemId) app.activeId = jumpItemId;
       if (app.mode !== 'revision') setAppMode('revision');
       else renderRevisionAll();
-      if (app.fullPaperMode && jumpItemId) {
-        setTimeout(() => $(`fp-sec-${jumpItemId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
+      if (jumpItemId) {
+        if (app.revisionView === 'translate') {
+          setTimeout(() => $(`fp-sec-${jumpItemId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
+        } else {
+          setTimeout(() => selectOvSection(jumpItemId, true), 40);
+        }
       }
     };
 
@@ -3999,10 +4446,283 @@
       if (!b) return;
       const rm = b.dataset.readMode;
       if (rm === 'rebuttal') setAppMode('rebuttal');
-      else if (rm === 'studio') setFullPaperMode(false);
       else if (rm === 'translate') setFullPaperMode(true, '', 'translate');
-      else setFullPaperMode(true, '', 'tri');
+      else setFullPaperMode(true, '', 'editor');
     });
+
+    // ---- Overleaf A/B + Right PDF Preview Controls & Events ----
+    $('ov-lang-seg').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-ov-lang]');
+      if (!b) return;
+      app.ovLang = b.dataset.ovLang === 'en' ? 'en' : 'zh';
+      savePref('pw:ovLang', app.ovLang);
+      applyShellState();
+      renderOvWorkbench(false);
+    });
+    $('ov-tog-pane-a').addEventListener('click', () => {
+      app.ovShowPaneA = !app.ovShowPaneA;
+      savePref('pw:ovShowPaneA', app.ovShowPaneA ? '1' : '0');
+      applyShellState();
+    });
+    $('btn-ov-close-a').addEventListener('click', () => {
+      app.ovShowPaneA = false;
+      savePref('pw:ovShowPaneA', '0');
+      applyShellState();
+    });
+    $('ov-tog-diff').addEventListener('click', () => {
+      app.ovShowDiff = !app.ovShowDiff;
+      savePref('pw:ovShowDiff', app.ovShowDiff ? '1' : '0');
+      applyShellState();
+      renderOvPaneA();
+      renderOvPdfPreview(false);
+    });
+    $('ov-a-select').addEventListener('change', (e) => selectVersionA(e.target.value));
+    $('btn-ov-save-a').addEventListener('click', () => saveCurrentBAsVersionA(''));
+    $('btn-ov-copy-a').addEventListener('click', () => {
+      const it = getRevItem(app.activeId);
+      if (it) copyToClipboard(getVersionAText(it, app.ovLang), '已复制工作区 A 基准内容');
+    });
+    $('btn-ov-copy-b').addEventListener('click', () => {
+      copyToClipboard($('ov-b-editor').value, '已复制工作区 B 当前内容');
+    });
+    $('btn-ov-a-to-b').addEventListener('click', () => {
+      const it = getRevItem(app.activeId);
+      if (!it) return;
+      const isEn = app.ovLang === 'en';
+      const prevSt = getRevItemState(it.id);
+      if (!isEn && prevSt.zhLocked) {
+        showToast(`${it.code} 中文已锁定，请先解锁后再恢复`);
+        return;
+      }
+      const prevVal = isEn ? prevSt.rev_en : prevSt.rev_zh;
+      const prevSync = prevSt.zhNeedsEnSync;
+      const aVal = getVersionAText(it, app.ovLang);
+      $('ov-b-editor').value = aVal;
+      if (isEn) queueRevSave(it.id, { rev_en: aVal, zhNeedsEnSync: false, enSyncedAt: nowIso() });
+      else queueRevSave(it.id, { rev_zh: aVal, zhNeedsEnSync: aVal.trim() !== it.rev_zh.trim(), zhEditedAt: nowIso() });
+      syncOvGutter();
+      renderOvEditorB();
+      updateOvLiveSectionFast(it.id);
+      renderRevStats();
+      showToast(`已将基准 A 恢复到工作区 B (${it.code})`, 4200, () => {
+        $('ov-b-editor').value = prevVal;
+        queueRevSave(it.id, isEn ? { rev_en: prevVal, zhNeedsEnSync: prevSync } : { rev_zh: prevVal, zhNeedsEnSync: prevSync });
+        syncOvGutter();
+        renderOvEditorB();
+        updateOvLiveSectionFast(it.id);
+        renderRevStats();
+        showToast('已撤销恢复操作');
+      });
+    });
+
+    $('ov-sec-select').addEventListener('change', (e) => selectOvSection(e.target.value, true));
+    const stepOvSection = (delta) => {
+      const items = app.manuscript?.items || [];
+      const idx = items.findIndex((x) => x.id === app.activeId);
+      const next = items[idx + delta];
+      if (next) selectOvSection(next.id, true);
+    };
+    $('btn-ov-prev-sec').addEventListener('click', () => stepOvSection(-1));
+    $('btn-ov-next-sec').addEventListener('click', () => stepOvSection(1));
+    $('btn-ov-zh-lock').addEventListener('click', () => {
+      if (!app.activeId) return;
+      toggleSectionZhLock(app.activeId, !getRevItemState(app.activeId).zhLocked);
+    });
+    $('btn-ov-approve').addEventListener('click', () => {
+      const it = getRevItem(app.activeId);
+      if (!it) return;
+      const prev = getRevItemState(it.id).status;
+      const next = prev === 'approved' ? 'pending' : 'approved';
+      queueRevSave(it.id, { status: next });
+      renderRevisionAll();
+      showToast(next === 'approved' ? `已确认 ${it.code}，加入推送清单` : `已取消 ${it.code} 确认状态`, 3800, () => {
+        queueRevSave(it.id, { status: prev });
+        renderRevisionAll();
+      });
+    });
+    $('btn-ov-font-mode').addEventListener('click', () => {
+      app.ovFontMono = !app.ovFontMono;
+      savePref('pw:ovFontMono', app.ovFontMono ? '1' : '0');
+      renderOvEditorB();
+      renderOvPaneA();
+    });
+    $('btn-ov-note-toggle').addEventListener('click', () => {
+      app.ovNoteOpen = !app.ovNoteOpen;
+      renderOvEditorB();
+      if (app.ovNoteOpen) $('ov-b-note').focus();
+    });
+    $('btn-ov-note-close').addEventListener('click', () => {
+      app.ovNoteOpen = false;
+      renderOvEditorB();
+    });
+    $('ov-b-note').addEventListener('input', (e) => {
+      if (!app.activeId) return;
+      queueRevSave(app.activeId, { ownerNote: e.target.value });
+      $('btn-ov-note-toggle').textContent = e.target.value.trim() ? '批注 •' : '批注';
+    });
+    $('ov-sync-badge').addEventListener('click', () => {
+      app.fpTransFilter = 'all';
+      setFullPaperMode(true, app.activeId, 'translate');
+    });
+
+    // Live Overleaf Editor B Input, Gutter Sync & 60ms Real-Time PDF Preview Refresh
+    const ovEditor = $('ov-b-editor');
+    let ovComposing = false;
+    const commitOvEditorInput = () => {
+      const it = getRevItem(app.activeId);
+      if (!it) return;
+      const isEn = app.ovLang === 'en';
+      const st = getRevItemState(it.id);
+      if (!isEn && st.zhLocked) return;
+      const val = ovEditor.value;
+      if (isEn) {
+        const nextStatus = st.status === 'unchanged' && val.trim() !== it.orig_en.trim() ? 'pending' : st.status;
+        queueRevSave(it.id, { rev_en: val, zhNeedsEnSync: false, enSyncedAt: nowIso(), status: nextStatus });
+        const integ = checkLatexIntegrity(it.orig_en, val);
+        const integEl = $('ov-en-integrity');
+        integEl.hidden = !integ.hasAnchors && integ.ok;
+        integEl.className = `integrity-pill ${integ.ok ? 'ok' : 'warn'}`;
+        integEl.textContent = integ.ok ? '锚点完整' : `缺 ${integ.issueCount} 锚点`;
+      } else {
+        const origZh = getEffectiveOrigZh(it);
+        const matchesAi = val.trim() === it.rev_zh.trim();
+        const matchesOrig = val.trim() === origZh.trim();
+        const needsSync = !matchesAi && !(matchesOrig && st.rev_en.trim() === it.orig_en.trim());
+        const nextStatus = matchesOrig && st.rev_en.trim() === it.orig_en.trim() ? 'unchanged' : (st.status === 'unchanged' ? 'pending' : st.status);
+        queueRevSave(it.id, { rev_zh: val, zhNeedsEnSync: needsSync, zhEditedAt: nowIso(), status: nextStatus });
+        $('ov-sync-badge').hidden = !needsSync;
+      }
+      $('ov-b-count').textContent = countTextUnits(val, isEn);
+      renderRevStats();
+      clearTimeout(app.ovLiveTimer);
+      app.ovLiveTimer = setTimeout(() => updateOvLiveSectionFast(it.id), 60);
+    };
+    ovEditor.addEventListener('compositionstart', () => { ovComposing = true; });
+    ovEditor.addEventListener('compositionend', () => { ovComposing = false; syncOvGutter(); updateOvCursorPos(); commitOvEditorInput(); });
+    ovEditor.addEventListener('input', () => { syncOvGutter(); updateOvCursorPos(); if (!ovComposing) commitOvEditorInput(); });
+    ovEditor.addEventListener('scroll', () => { $('ov-b-gutter').scrollTop = ovEditor.scrollTop; }, { passive: true });
+    ovEditor.addEventListener('keyup', updateOvCursorPos);
+    ovEditor.addEventListener('click', updateOvCursorPos);
+
+    // Right PDF Preview Controls (Live Typeset PDF | Compiled PDF | Scope | Zoom | SyncTeX Click)
+    $('ov-pdf-mode-seg').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pdf-mode]');
+      if (!b) return;
+      app.ovPdfMode = b.dataset.pdfMode === 'compiled' ? 'compiled' : 'live';
+      savePref('pw:ovPdfMode', app.ovPdfMode);
+      applyShellState();
+      renderOvPdfPreview(false);
+    });
+    $('ov-pdf-scope-seg').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pdf-scope]');
+      if (!b) return;
+      app.ovPdfScope = b.dataset.pdfScope === 'current' ? 'current' : 'all';
+      savePref('pw:ovPdfScope', app.ovPdfScope);
+      applyShellState();
+      renderOvPdfPreview(false);
+    });
+    const setOvZoom = (next) => {
+      app.ovZoom = Math.min(140, Math.max(75, next));
+      savePref('pw:ovZoom', app.ovZoom);
+      renderOvPdfPreview(false);
+    };
+    $('ov-zoom-out').addEventListener('click', () => setOvZoom(app.ovZoom - 10));
+    $('ov-zoom-in').addEventListener('click', () => setOvZoom(app.ovZoom + 10));
+    $('btn-ov-compile-pdf').addEventListener('click', compileAndRefreshRightPdf);
+    $('btn-ov-compile-empty').addEventListener('click', compileAndRefreshRightPdf);
+
+    // SyncTeX-like Click on Right PDF Preview -> Jumps Editor B + Workspace A, Zooms Images & Tables
+    $('ov-paper-body').addEventListener('click', (e) => {
+      const zoomImg = e.target.closest('img[data-zoom-src]');
+      if (zoomImg) {
+        const lb = document.createElement('div');
+        lb.className = 'tex-lightbox';
+        lb.innerHTML = `<img src="${escHtml(zoomImg.dataset.zoomSrc)}" alt="">`;
+        lb.addEventListener('click', () => lb.remove());
+        document.body.appendChild(lb);
+        return;
+      }
+      const expBtn = e.target.closest('[data-expand-table]');
+      if (expBtn) {
+        const wrap = expBtn.closest('.tex-table-wrap');
+        if (wrap) {
+          const next = !wrap.classList.contains('is-expanded');
+          wrap.classList.toggle('is-expanded', next);
+          expBtn.textContent = next ? '收起表格' : '放大查看表格';
+        }
+        return;
+      }
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+      const secEl = e.target.closest('[data-ov-jump-id]');
+      if (secEl && secEl.dataset.ovJumpId !== app.activeId) {
+        selectOvSection(secEl.dataset.ovJumpId, false);
+      }
+    });
+
+    // Live Reading Progress Hairline on Overleaf PDF Scroll
+    const ovPdfScroll = $('ov-live-pdf-view');
+    let ovScrollRaf = 0;
+    ovPdfScroll.addEventListener('scroll', () => {
+      hideSelectionPopover();
+      if (ovScrollRaf) return;
+      ovScrollRaf = requestAnimationFrame(() => {
+        ovScrollRaf = 0;
+        const bar = $('read-progress-bar');
+        if (!bar) return;
+        const maxS = ovPdfScroll.scrollHeight - ovPdfScroll.clientHeight;
+        const ratio = maxS > 20 ? Math.min(1, Math.max(0, ovPdfScroll.scrollTop / maxS)) : 0;
+        bar.style.transform = `scaleX(${ratio.toFixed(4)})`;
+        bar.classList.toggle('is-active', maxS > 20 && ovPdfScroll.scrollTop > 6);
+      });
+    }, { passive: true });
+
+    // Draggable 1:1 Pointer-Capture Resizers between A | B | PDF
+    const wireResizer = (resizerId, leftIdx, rightIdx) => {
+      const handle = $(resizerId);
+      if (!handle) return;
+      handle.addEventListener('dblclick', () => {
+        app.ovWidths = [24, 36, 40];
+        savePref('pw:ovWidths', JSON.stringify(app.ovWidths));
+        applyShellState();
+      });
+      handle.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        handle.setPointerCapture(e.pointerId);
+        handle.classList.add('is-dragging');
+        const wb = $('ov-workbench');
+        wb.classList.add('is-resizing');
+        const startX = e.clientX;
+        const totalW = wb.clientWidth || 1200;
+        const startWidths = [...app.ovWidths];
+        const sumPair = startWidths[leftIdx] + startWidths[rightIdx];
+        const totalFr = app.ovShowPaneA ? (startWidths[0] + startWidths[1] + startWidths[2]) : (startWidths[1] + startWidths[2]);
+
+        const onMove = (ev) => {
+          const dxFr = ((ev.clientX - startX) / totalW) * totalFr;
+          const minFr = 16;
+          const nextL = Math.min(sumPair - minFr, Math.max(minFr, startWidths[leftIdx] + dxFr));
+          app.ovWidths[leftIdx] = Math.round(nextL * 10) / 10;
+          app.ovWidths[rightIdx] = Math.round((sumPair - nextL) * 10) / 10;
+          wb.style.setProperty('--ov-w-a', `${app.ovWidths[0]}fr`);
+          wb.style.setProperty('--ov-w-b', `${app.ovWidths[1]}fr`);
+          wb.style.setProperty('--ov-w-pdf', `${app.ovWidths[2]}fr`);
+        };
+        const onUp = () => {
+          handle.classList.remove('is-dragging');
+          wb.classList.remove('is-resizing');
+          savePref('pw:ovWidths', JSON.stringify(app.ovWidths));
+          handle.removeEventListener('pointermove', onMove);
+          handle.removeEventListener('pointerup', onUp);
+          handle.removeEventListener('pointercancel', onUp);
+        };
+        handle.addEventListener('pointermove', onMove);
+        handle.addEventListener('pointerup', onUp);
+        handle.addEventListener('pointercancel', onUp);
+      });
+    };
+    wireResizer('ov-resizer-ab', 0, 1);
+    wireResizer('ov-resizer-bp', 1, 2);
     $('fp-view-seg').addEventListener('click', (e) => {
       const b = e.target.closest('[data-fp-view]');
       if (b) setFullPaperMode(b.dataset.fpView === 'full');
@@ -4039,8 +4759,8 @@
       app.cleanTex = !app.cleanTex;
       $('tog-clean-tex').setAttribute('aria-pressed', String(app.cleanTex));
       applyShellState();
-      if (app.fullPaperMode) renderFullPaperReader();
-      else renderRevInspector();
+      if (app.revisionView === 'translate') renderFullPaperReader();
+      else renderOvPdfPreview(false);
     });
 
     $('hub-dir-search').addEventListener('input', (e) => {
@@ -4058,7 +4778,7 @@
       const openFull = e.target.closest('[data-hub-open-full]');
       if (openFull) {
         if (openFull.dataset.hubOpenFull !== app.workspaces?.activeId) await switchWorkspaceById(openFull.dataset.hubOpenFull);
-        setFullPaperMode(true, '', 'tri');
+        setFullPaperMode(true, '', 'editor');
         return;
       }
       const openTrans = e.target.closest('[data-hub-open-trans]');
@@ -4070,7 +4790,9 @@
       const openStudio = e.target.closest('[data-hub-open-studio]');
       if (openStudio) {
         if (openStudio.dataset.hubOpenStudio !== app.workspaces?.activeId) await switchWorkspaceById(openStudio.dataset.hubOpenStudio);
-        setFullPaperMode(false);
+        app.ovPdfMode = 'compiled';
+        savePref('pw:ovPdfMode', 'compiled');
+        setFullPaperMode(true, '', 'editor');
         return;
       }
       const openPdf = e.target.closest('[data-hub-open-pdf]');
@@ -4083,16 +4805,15 @@
       if (chapRow) {
         const secId = chapRow.dataset.hubSec;
         const firstId = chapRow.dataset.hubFirst;
-        if (app.fullPaperMode) {
+        if (app.revisionView === 'translate') {
           if (app.activeSection !== 'all') { app.activeSection = 'all'; renderFullPaperReader(); }
           const target = $(`fp-sec-${firstId}`) || document.querySelector(`[data-fp-section="${CSS.escape(secId)}"]`);
           if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
           if (firstId) app.activeId = firstId;
           renderHubDirectoryTree();
         } else {
-          app.activeSection = secId;
-          if (firstId) app.activeId = firstId;
-          renderRevisionAll();
+          app.activeSection = 'all';
+          if (firstId) selectOvSection(firstId, true);
         }
         return;
       }
@@ -4246,8 +4967,20 @@
     // Revision Studio Navigation & Three-Pane Controls
     $('section-nav').addEventListener('click', (e) => {
       const btn = e.target.closest('.sec-tab'); if (!btn) return;
-      app.activeSection = btn.dataset.sec; renderRevisionAll();
-      if (app.fullPaperMode) $('fullpaper-reader').scrollTop = 0;
+      app.activeSection = btn.dataset.sec;
+      if (app.revisionView === 'editor') {
+        const items = app.manuscript?.items || [];
+        const firstInSec = app.activeSection === 'all' ? items[0] : items.find((x) => x.section === app.activeSection);
+        if (firstInSec) app.activeId = firstInSec.id;
+        renderRevisionAll();
+        if (firstInSec && app.ovPdfMode === 'live') {
+          const target = $(`ov-pdf-sec-${firstInSec.id}`);
+          if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      } else {
+        renderRevisionAll();
+        $('fullpaper-reader').scrollTop = 0;
+      }
     });
     $('outline-list').addEventListener('click', (e) => {
       const btn = e.target.closest('.outline-item'); if (!btn) return;
@@ -4778,8 +5511,11 @@
       syncScrollMetrics();
     }, { passive: true });
     if (typeof ResizeObserver !== 'undefined') {
-      const segRo = new ResizeObserver(() => syncAllSlidingThumbs(true));
-      for (const id of ['topbar-paper-tabs', 'top-read-seg', 'fp-col-seg', 'fp-lang-seg', 'theme-switcher-seg']) {
+      const segRo = new ResizeObserver(() => {
+        syncAllSlidingThumbs(true);
+        syncOvGutter();
+      });
+      for (const id of ['topbar-paper-tabs', 'top-read-seg', 'ov-lang-seg', 'ov-pdf-mode-seg', 'ov-pdf-scope-seg', 'fp-col-seg', 'fp-lang-seg', 'theme-switcher-seg', 'ov-b-editor']) {
         const el = $(id);
         if (el) segRo.observe(el);
       }
@@ -4811,15 +5547,17 @@
       const anchorEl = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
       if (!anchorEl || anchorEl.closest('input, textarea, .sel-popover, .cmd-dialog, dialog')) return;
       const inFp = anchorEl.closest('.fp-sec-block');
+      const inOv = anchorEl.closest('.ov-paper-sec, #ov-a-body');
       const inStudio = anchorEl.closest('#diff-canvas');
-      if (!inFp && !inStudio) { hideSelectionPopover(); return; }
+      if (!inFp && !inOv && !inStudio) { hideSelectionPopover(); return; }
 
       const rect = sel.getRangeAt(0).getBoundingClientRect();
       if (!rect || (rect.width === 0 && rect.height === 0)) return;
       const editCell = anchorEl.closest('[data-fp-edit-cell]');
       const secBlock = anchorEl.closest('.fp-sec-block');
-      const itemId = editCell?.dataset.fpEditCell || (secBlock ? secBlock.id.replace(/^fp-sec-/, '') : app.activeId);
-      const lang = editCell?.dataset.fpEditLang || (anchorEl.closest('.is-en, .en-prose, #en-studio') ? 'en' : (app.fpLang || 'zh'));
+      const ovSec = anchorEl.closest('[data-ov-jump-id]');
+      const itemId = editCell?.dataset.fpEditCell || ovSec?.dataset.ovJumpId || (secBlock ? secBlock.id.replace(/^fp-sec-/, '') : app.activeId);
+      const lang = editCell?.dataset.fpEditLang || (inOv ? app.ovLang : (anchorEl.closest('.is-en, .en-prose, #en-studio') ? 'en' : (app.fpLang || 'zh')));
       app.selCtx = { text: text.slice(0, 600), itemId: itemId || app.activeId, lang };
 
       const cx = Math.min(Math.max(rect.left + rect.width / 2, 150), window.innerWidth - 150);
@@ -4919,18 +5657,25 @@
       }
 
       // 2. Quick Actions & Views
-      add('视图与外观', '视图', '全文三栏对照阅读', '原稿 · 拟改 · 定稿', 'full tri 三栏 全文', () => setFullPaperMode(true, '', 'tri'));
+      add('视图与外观', '编辑', 'Overleaf 双版编辑器（工作区 A/B + PDF）', '默认工作视图', 'editor overleaf a b pdf 编辑', () => setFullPaperMode(true, '', 'editor'));
       add('视图与外观', '视图', '中英翻译与锚点校验', '左中文锁稿 · 右英文译稿', 'translate translation 翻译 中英', () => setFullPaperMode(true, '', 'translate'));
       add('视图与外观', '视图', '仅查看待译英文段落', '筛选待译队列', 'pending sync 待译 英文', () => { app.fpTransFilter = 'pending'; setFullPaperMode(true, '', 'translate'); });
-      add('视图与外观', '视图', '单节三栏精修工作室', '逐段采用与审阅批注', 'studio 单节 精修', () => setFullPaperMode(false));
       add('视图与外观', '视图', '审稿意见与回复工作台', 'Rebuttal Studio', 'rebuttal 审稿 回复', () => setAppMode('rebuttal'));
       add('视图与外观', '外观', '切换外观：精瓷白（Apple Porcelain）', app.theme === 'light' ? '当前' : '', 'theme light white 浅色 精瓷白', () => applyTheme('light', true));
       add('视图与外观', '外观', '切换外观：暖宣纸（护眼长文阅读）', app.theme === 'warm' ? '当前' : '', 'theme warm paper 护眼 暖宣纸', () => applyTheme('warm', true));
       add('视图与外观', '外观', '切换外观：深空暗（夜间专注）', app.theme === 'dark' ? '当前' : '', 'theme dark night 深色 暗色', () => applyTheme('dark', true));
 
+      add('快捷操作', '基准A', '将当前工作区 B 定格存为基准版本 A', 'Snapshot B → A', 'snapshot save version a 存为 基准', () => saveCurrentBAsVersionA(''));
+      add('快捷操作', '分栏', app.ovShowPaneA ? '收起工作区 A（专注 B + PDF）' : '展开工作区 A（显示 A + B + PDF）', 'A/B 分栏开关', 'pane a 分栏 隐藏 显示', () => $('ov-tog-pane-a').click());
+      add('快捷操作', 'PDF', app.ovPdfMode === 'live' ? '右侧切换为：编译原版 PDF' : '右侧切换为：实时排版 PDF', 'PDF 预览切换', 'pdf live compiled 实时 编译', () => {
+        app.ovPdfMode = app.ovPdfMode === 'live' ? 'compiled' : 'live';
+        savePref('pw:ovPdfMode', app.ovPdfMode);
+        applyShellState();
+        renderOvPdfPreview(false);
+      });
+      add('快捷操作', '编译', '重新编译 LaTeX 并刷新右侧 PDF', 'Recompile PDF', 'compile recompile 编译 刷新', () => compileAndRefreshRightPdf());
       add('快捷操作', '目录', app.railCollapsed ? '展开左侧论文目录树' : '收起左侧论文目录树', '快捷键 \\', 'sidebar rail 目录', () => $('btn-topbar-rail').click());
       add('快捷操作', '阶段', app.stageBarOpen ? '收起三阶段工作流栏' : '展开三阶段工作流栏', '大调整 / 微调 / 翻译', 'stage 阶段', () => $('btn-toggle-stage-bar').click());
-      add('快捷操作', 'PDF', '打开最新编译 PDF 预览', 'PDF Preview', 'pdf compile 编译', () => openPdfModal());
       add('快捷操作', '同步', '从 LaTeX 后端拉取同步与校验锚点', 'Sync', 'sync texlite overleaf 同步', () => syncFromLatex());
       if (app.activeId) {
         const curIt = getRevItem(app.activeId);
@@ -4948,20 +5693,13 @@
         add('章节跳转', it.code, shortTitle, tags.join(' · ') || it.section, `${it.code} ${it.title} ${it.section}`, () => {
           app.activeId = it.id;
           if (app.mode !== 'revision') setAppMode('revision');
-          if (app.fullPaperMode) {
+          if (app.revisionView === 'translate') {
             if (app.activeSection !== 'all') { app.activeSection = 'all'; renderRevisionAll(); }
-            setTimeout(() => {
-              const secEl = $(`fp-sec-${it.id}`);
-              if (secEl) {
-                secEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                secEl.classList.remove('just-spotlight');
-                void secEl.offsetWidth;
-                secEl.classList.add('just-spotlight');
-                setTimeout(() => secEl.classList.remove('just-spotlight'), 950);
-              }
-            }, 25);
+            setTimeout(() => $(`fp-sec-${it.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 25);
           } else {
-            jumpToRevisionItem(it.id);
+            if (app.activeSection !== 'all') { app.activeSection = 'all'; renderRevisionAll(); }
+            selectOvSection(it.id, true);
+            $('ov-b-editor')?.focus();
           }
         });
       }
