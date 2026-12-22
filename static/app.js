@@ -39,8 +39,9 @@
 
   const app = {
     mode: 'revision',
-    railCollapsed: readPref('pw:railCollapsed', '0') === '1',
-    sidebarCollapsed: readPref('pw:sidebarCollapsed', '0') === '1',
+    railCollapsed: readPref('pw:railCollapsedV2', '1') === '1',
+    sidebarCollapsed: readPref('pw:sidebarCollapsedV2', '1') === '1',
+    stageBarOpen: readPref('pw:stageBarOpen', '0') === '1',
 
     workspaces: { activeId: '', items: [], singleMode: false, workspacesRoot: '' },
     manuscript: null,
@@ -219,6 +220,13 @@
     $('app-shell').classList.toggle('is-fullpaper-mode', isFp);
     $('fullpaper-reader').hidden = !isFp;
     $('workspace').hidden = isFp;
+    const showStageBar = !isFp || app.stageBarOpen;
+    $('stage-bar').hidden = !showStageBar;
+    const stBtn = $('btn-toggle-stage-bar');
+    if (stBtn) {
+      stBtn.hidden = !isFp;
+      stBtn.setAttribute('aria-pressed', String(app.stageBarOpen));
+    }
     updateSegment($('top-read-seg'), 'readMode', app.fullPaperMode ? 'full' : 'studio');
     updateSegment($('fp-view-seg'), 'fpView', app.fullPaperMode ? 'full' : 'studio');
     updateSegment($('fp-col-seg'), 'fpCol', app.fpColMode);
@@ -410,20 +418,28 @@
     s = expandBalancedMacro(s, 'renewcommand', 2, () => '', 1);
     // Convert \twocolumn[...] blocks into renderable figure*/table* floats
     s = unwrapBalancedTwoColumn(s);
-    // Convert standalone \def\@captype{figure|table} ... blocks (not already inside figure/table) into floats
-    if (!/\\begin\{(?:figure|table)/.test(s) && /\\includegraphics/.test(s)) {
-      s = s.replace(/(\\includegraphics(?:\[[^\]]*\])?\{[^}]+\}[\s\S]*?(?:\\caption\{[\s\S]*?\}|(?=\n\n|$)))/g, '\\begin{figure*}[t]\n$1\n\\end{figure*}');
+    // ALWAYS wrap any standalone \includegraphics{...} (not already inside \begin{figure}) cleanly into figure*!
+    if (/\\includegraphics/.test(s)) {
+      const figHold = [];
+      s = s.replace(/\\begin\{figure\*?\}[\s\S]*?\\end\{figure\*?\}/g, (m) => {
+        const idx = figHold.length; figHold.push(m); return `‹FGH_${idx}›`;
+      });
+      s = s.replace(/\\includegraphics(?:\[[^\]]*\])?\{[^}]+\}(?:\s*\\caption\{(?:[^{}]|\{[^{}]*\})*\})?/g, (m) => `\n\\begin{figure*}[t]\n${m}\n\\end{figure*}\n`);
+      s = s.replace(/‹FGH_(\d+)›/g, (_, idx) => figHold[Number(idx)] || '');
     }
-    // Clean standalone \begin{abstract} / \end{abstract} / \begingroup / \endgroup / layout macros
-    s = s.replace(/\\(?:begin|end)\{(?:abstract|center|minipage)\}(?:\[[^\]]*\])?(?:\{[^}]*\})?/g, '');
+    // Strip list wrappers, spacing/layout boilerplate, and collapse redundant blank lines so zero empty highlight bars appear!
+    s = s.replace(/\\(?:begin|end)\{(?:abstract|center|minipage|itemize|enumerate)\}(?:\[[^\]]*\])?(?:\{[^}]*\})?/g, '');
     s = s.replace(/\{\\interlinepenalty=\d+\s*([\s\S]*?)\}/g, '$1');
     s = s.replace(/\\interlinepenalty=\d+\s*/g, '');
     s = s.replace(/\\(?:begingroup|endgroup|[A-Za-z]+Set(?:Fig|Table)Cap|selectfont|par|centering|noindent|clearpage|newpage|smallskip|medskip|bigskip|FloatBarrier|scriptsize|footnotesize|small|tiny|normalsize|large|Large|raggedright|raggedleft|nobreak)\b/g, '');
     s = s.replace(/\\def\\@captype\{[^}]*\}/g, '');
     s = s.replace(/\\fontsize\{[^}]*\}\{[^}]*\}/g, '');
     s = s.replace(/\\setlength\{[^}]*\}\{[^}]*\}/g, '');
-    s = s.replace(/\\(?:vspace|hspace)\*?\{[^}]*\}/g, '');
-    return s;
+    s = s.replace(/\\(?:vspace|hspace|label)\*?\{[^}]*\}/g, '');
+    s = s.replace(/[ \t]+\n/g, '\n');
+    s = s.replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
+    s = s.replace(/\n+(?=[ \t]*\\item\b)/g, '\n');
+    return s.trim();
   }
 
   function compressCitationNums(nums) {
@@ -677,6 +693,21 @@
     return ops;
   }
 
+  function splitAtomicLines(str) {
+    // Split on newlines WITHOUT ever slicing inside \begin{figure|table|equation|align}...\end{...} blocks!
+    const parts = [];
+    const blockRe = /\\begin\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}[\s\S]*?\\end\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}/g;
+    let last = 0;
+    let m;
+    while ((m = blockRe.exec(str)) !== null) {
+      if (m.index > last) parts.push(...splitPreservingSep(str.slice(last, m.index), /(\n)/));
+      parts.push(m[0]);
+      last = blockRe.lastIndex;
+    }
+    if (last < str.length) parts.push(...splitPreservingSep(str.slice(last), /(\n)/));
+    return parts;
+  }
+
   function diffText(orig, rev, isEn) {
     if (orig === rev) return orig ? [{ type: 'eq', text: orig }] : [];
     const tokA = tokenize(orig, isEn);
@@ -688,17 +719,24 @@
       const tA = tokenize(aStr, isEn);
       const tB = tokenize(bStr, isEn);
       if (tA.length * tB.length <= 320000) return diffTokens(tA, tB);
-      const linesA = splitPreservingSep(aStr, /(\n)/);
-      const linesB = splitPreservingSep(bStr, /(\n)/);
+      const linesA = splitAtomicLines(aStr);
+      const linesB = splitAtomicLines(bStr);
       if (linesA.length * linesB.length <= 200000 && (linesA.length > 1 || linesB.length > 1)) {
         return alignBlocksAndDiff(linesA, linesB, isEn, (la, lb) => diffTokens(tokenize(la, isEn), tokenize(lb, isEn)));
       }
       return diffTokens(tA, tB);
     };
 
-    const parasA = splitPreservingSep(orig, /(\n\s*\n)/);
-    const parasB = splitPreservingSep(rev, /(\n\s*\n)/);
-    if (parasA.length > 1 || parasB.length > 1) return alignBlocksAndDiff(parasA, parasB, isEn, diffLineLevel);
+    const parasA = splitParagraphs(orig);
+    const parasB = splitParagraphs(rev);
+    if (parasA.length > 1 || parasB.length > 1) {
+      const interleave = (arr) => {
+        const res = [];
+        arr.forEach((p, idx) => { if (idx > 0) res.push('\n\n'); if (p) res.push(p); });
+        return res;
+      };
+      return alignBlocksAndDiff(interleave(parasA), interleave(parasB), isEn, diffLineLevel);
+    }
     return diffLineLevel(orig, rev);
   }
 
@@ -1036,8 +1074,29 @@
     return parts.join('').replace(/‹STY_(\d+)›/g, (_, idx) => styledStashes[Number(idx)] || '');
   }
 
+  function cleanBlankLinesHtml(html) {
+    return String(html || '')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n+(<div class="tex-)/g, '\n$1')
+      .replace(/(<\/div>)\n{2,}/g, '$1\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .replace(/^\s+|\s+$/g, '');
+  }
+
+  function wrapDiffFragment(f, type) {
+    const hasVisible = /\S/.test(f.replace(/<[^>]+>/g, '')) || /<(?:img|table|math)\b/i.test(f);
+    if (!hasVisible) return f;
+    // Never wrap block-level figure/table cards inside inline <span>/<strong> tags
+    if (/^\s*<div class="tex-(?:fig-card|table-wrap|heading)/.test(f)) return f;
+    if (type === 'del') return `<span class="diff-del">${f}</span>`;
+    if (type === 'add') return `<strong class="diff-add">${f}</strong>`;
+    return f;
+  }
+
   function renderDiffViews(orig, rev, isEn) {
-    const ops = diffText(orig, rev, isEn);
+    const cleanOrig = app.cleanTex ? preprocessDisplayLatex(orig) : orig;
+    const cleanRev = app.cleanTex ? preprocessDisplayLatex(rev) : rev;
+    const ops = diffText(cleanOrig, cleanRev, isEn);
     let origHtml = '';
     let revHtml = '';
     let inlineHtml = '';
@@ -1045,23 +1104,32 @@
     let addChars = 0;
     for (const op of ops) {
       const f = formatFragment(op.text, isEn);
+      const hasVisible = /\S/.test(f.replace(/<[^>]+>/g, '')) || /<(?:img|table|math)\b/i.test(f);
       if (op.type === 'eq') {
         origHtml += f;
         revHtml += f;
         inlineHtml += f;
       } else if (op.type === 'del') {
-        delChars += op.text.trim().length;
-        const w = `<span class="diff-del">${f}</span>`;
+        if (hasVisible) delChars += op.text.trim().length;
+        const w = wrapDiffFragment(f, 'del');
         origHtml += w;
         inlineHtml += w;
       } else if (op.type === 'add') {
-        addChars += op.text.trim().length;
-        const w = `<strong class="diff-add">${f}</strong>`;
+        if (hasVisible) addChars += op.text.trim().length;
+        const w = wrapDiffFragment(f, 'add');
         revHtml += w;
         inlineHtml += w;
       }
     }
-    return { ops, origHtml, revHtml, inlineHtml, delChars, addChars, identical: delChars === 0 && addChars === 0 };
+    return {
+      ops,
+      origHtml: cleanBlankLinesHtml(origHtml),
+      revHtml: cleanBlankLinesHtml(revHtml),
+      inlineHtml: cleanBlankLinesHtml(inlineHtml),
+      delChars,
+      addChars,
+      identical: delChars === 0 && addChars === 0,
+    };
   }
 
   function splitParagraphs(text) {
@@ -1095,18 +1163,19 @@
         const chunk = chunks[c];
         if (!chunk) continue;
         const f = formatFragment(chunk, isEn);
-        if (op.type === 'del') paras[paras.length - 1] += `<span class="diff-del">${f}</span>`;
-        else if (op.type === 'add') paras[paras.length - 1] += `<strong class="diff-add">${f}</strong>`;
+        if (op.type === 'del') paras[paras.length - 1] += wrapDiffFragment(f, 'del');
+        else if (op.type === 'add') paras[paras.length - 1] += wrapDiffFragment(f, 'add');
         else paras[paras.length - 1] += f;
       }
     }
+    const cleanParas = paras.map((p) => cleanBlankLinesHtml(p)).filter(Boolean);
     if (side === 'inline') {
-      return paras.map((html, idx) =>
-        `<div class="para-block is-inline-block" data-para-idx="${idx}"><div class="para-text">${html || '&nbsp;'}</div></div>`
+      return cleanParas.map((html, idx) =>
+        `<div class="para-block is-inline-block" data-para-idx="${idx}"><div class="para-text">${html}</div></div>`
       ).join('');
     }
-    return paras.map((html, idx) =>
-      `<div class="para-block" data-para-idx="${idx}" data-para-lang="${langKey}" data-para-side="${side}"><button type="button" class="para-adopt-btn" data-adopt-lang="${langKey}" data-adopt-side="${side}" data-para-idx="${idx}" title="将这一段采用到右侧「最终定稿」（支持撤销）">采用此段 →</button><div class="para-text">${html || '&nbsp;'}</div></div>`
+    return cleanParas.map((html, idx) =>
+      `<div class="para-block" data-para-idx="${idx}" data-para-lang="${langKey}" data-para-side="${side}"><button type="button" class="para-adopt-btn" data-adopt-lang="${langKey}" data-adopt-side="${side}" data-para-idx="${idx}" title="将这一段采用到右侧「最终定稿」（支持撤销）">采用此段 →</button><div class="para-text">${html}</div></div>`
     ).join('');
   }
 
@@ -2944,14 +3013,19 @@
     // Activity Rail & Shell
     const toggleRail = () => {
       app.railCollapsed = !app.railCollapsed;
-      savePref('pw:railCollapsed', app.railCollapsed ? '1' : '0');
+      savePref('pw:railCollapsedV2', app.railCollapsed ? '1' : '0');
       applyShellState();
     };
     $('btn-rail-collapse').addEventListener('click', toggleRail);
     $('btn-topbar-rail').addEventListener('click', toggleRail);
+    $('btn-toggle-stage-bar').addEventListener('click', () => {
+      app.stageBarOpen = !app.stageBarOpen;
+      savePref('pw:stageBarOpen', app.stageBarOpen ? '1' : '0');
+      applyShellState();
+    });
     $('btn-toggle-sidebar').addEventListener('click', () => {
       app.sidebarCollapsed = !app.sidebarCollapsed;
-      savePref('pw:sidebarCollapsed', app.sidebarCollapsed ? '1' : '0');
+      savePref('pw:sidebarCollapsedV2', app.sidebarCollapsed ? '1' : '0');
       applyShellState();
     });
     $('mode-switcher').addEventListener('click', (e) => {

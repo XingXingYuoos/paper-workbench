@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eef4fd">
 <title>Paper Workbench · 学术论文精修与审稿回复工作台</title>
-<link rel="stylesheet" href="/style.css?v=2.3.0">
+<link rel="stylesheet" href="/style.css?v=2.3.1">
 </head>
 <body>
 <div class="desktop-frame" id="desktop-frame">
@@ -101,6 +101,7 @@
 
         <!-- Revision Mode Actions -->
         <div class="mode-actions" id="rev-top-actions">
+          <button type="button" class="btn btn-quiet" id="btn-toggle-stage-bar" aria-pressed="false" title="展开/收起三阶段流程栏（大调整 / 局部微调 / 翻译投稿）">阶段 ▾</button>
           <button class="btn btn-quiet" id="btn-pdf" title="站内预览最新编译的 PDF">PDF</button>
           <button class="btn btn-quiet" id="btn-sync" title="从当前 LaTeX 后端拉取最新 .tex 并校验锚点">同步</button>
           <button class="btn btn-quiet" id="btn-comments" hidden title="查看并回复行内审阅评论">评论</button>
@@ -1396,6 +1397,6 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <script src="/katex.min.js?v=0.16.22"></script>
-<script src="/app.js?v=2.3.0"></script>
+<script src="/app.js?v=2.3.1"></script>
 </body>
 </html>
