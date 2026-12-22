@@ -321,6 +321,17 @@
     return /\\begin\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}[\s\S]*?\\end\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?|multline\*?)\}|\\input\{[^}]+\}|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?!\$)(?:\\.|[^$\\\n])+\$/g;
   }
 
+  function atomicDiffPattern() {
+    const b2 = '(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*';
+    return new RegExp(
+      '\\\\begin\\{(?:figure\\*?|table\\*?|equation\\*?|align\\*?|gather\\*?|multline\\*?)\\}[\\s\\S]*?\\\\end\\{(?:figure\\*?|table\\*?|equation\\*?|align\\*?|gather\\*?|multline\\*?)\\}' +
+      '|\\\\input\\{[^}]+\\}' +
+      `|\\\\(?:textbf|textit|emph|underline|textsc|mbox|section|subsection|subsubsection|paragraph)\\*?\\{${b2}\\}` +
+      '|\\$\\$[\\s\\S]*?\\$\\$|\\\\\\[[\\s\\S]*?\\\\\\]|\\\\\\([\\s\\S]*?\\\\\\)|\\$(?!\\$)(?:\\\\.|[^$\\\\\\n])+\\$',
+      'g'
+    );
+  }
+
   function readBalancedGroup(str, startIdx, openCh = '{', closeCh = '}') {
     let i = startIdx;
     while (i < str.length && /\s/.test(str[i])) i++;
@@ -395,15 +406,14 @@
       if (!g) break;
       let inner = g.content.trim();
       if (inner.startsWith('{') && inner.endsWith('}')) inner = inner.slice(1, -1).trim();
-      // Wrap standalone caption+tabular or caption+includegraphics inside table/figure so renderer handles them!
-      const isTable = /\\begin\{tabular/.test(inner);
-      const isFig = /\\includegraphics/.test(inner);
-      const wrapped = isTable && !/\\begin\{table/.test(inner)
-        ? `\n\\begin{table*}[t]\n${inner}\n\\end{table*}\n`
-        : (isFig && !/\\begin\{figure/.test(inner)
-          ? `\n\\begin{figure*}[t]\n${inner}\n\\end{figure*}\n`
-          : `\n${inner}\n`);
-      out = out.slice(0, hit) + wrapped + out.slice(g.end);
+      // Wrap standalone tabular blocks cleanly inside table* without swallowing sibling figures
+      if (/\\begin\{tabular/.test(inner) && !/\\begin\{table/.test(inner)) {
+        inner = inner.replace(
+          /((?:\\caption\{(?:[^{}]|\{[^{}]*\})*\}\s*(?:\\label\{[^}]*\}\s*)?)?\\begin\{(tabularx|tabular\*?)\}[\s\S]*?\\end\{\2\})/g,
+          '\n\\begin{table*}[t]\n$1\n\\end{table*}\n'
+        );
+      }
+      out = out.slice(0, hit) + `\n${inner}\n` + out.slice(g.end);
     }
     return out;
   }
@@ -412,20 +422,30 @@
     let s = String(raw || '');
     // Unwrap \IfFileExists{file}{true}{false} -> true
     s = expandBalancedMacro(s, 'IfFileExists', 3, ([_f, yes]) => yes);
+    s = expandBalancedMacro(s, 'mbox', 1, ([a]) => a);
     // Strip \makeatletter ... \makeatother helper macro declarations
     s = s.replace(/\\makeatletter[\s\S]*?\\makeatother/g, '');
     s = expandBalancedMacro(s, 'newcommand', 2, () => '', 1);
     s = expandBalancedMacro(s, 'renewcommand', 2, () => '', 1);
-    // Convert \twocolumn[...] blocks into renderable figure*/table* floats
+    // Convert \twocolumn[...] blocks into clean unwrapped sections/tables
     s = unwrapBalancedTwoColumn(s);
-    // ALWAYS wrap any standalone \includegraphics{...} (not already inside \begin{figure}) cleanly into figure*!
+    // Wrap any standalone \begin{tabular*}/\begin{tabularx} (not inside table*) into table*
+    if (/\\begin\{tabular/.test(s)) {
+      const tblHold = [];
+      s = s.replace(/\\begin\{table\*?\}[\s\S]*?\\end\{table\*?\}/g, (m) => {
+        const idx = tblHold.length; tblHold.push(m); return `‹TBH_${idx}›`;
+      });
+      s = s.replace(/((?:\\caption\{(?:[^{}]|\{[^{}]*\})*\}\s*(?:\\label\{[^}]*\}\s*)?)?\\begin\{(tabularx|tabular\*?)\}[\s\S]*?\\end\{\2\})/g, '\n\\begin{table*}[t]\n$1\n\\end{table*}\n');
+      s = s.replace(/‹TBH_(\d+)›/g, (_, idx) => tblHold[Number(idx)] || '');
+    }
+    // ALWAYS wrap any standalone \includegraphics{...} (not inside figure* or table*) into figure*!
     if (/\\includegraphics/.test(s)) {
-      const figHold = [];
-      s = s.replace(/\\begin\{figure\*?\}[\s\S]*?\\end\{figure\*?\}/g, (m) => {
-        const idx = figHold.length; figHold.push(m); return `‹FGH_${idx}›`;
+      const fltHold = [];
+      s = s.replace(/\\begin\{(?:figure\*?|table\*?)\}[\s\S]*?\\end\{(?:figure\*?|table\*?)\}/g, (m) => {
+        const idx = fltHold.length; fltHold.push(m); return `‹FGH_${idx}›`;
       });
       s = s.replace(/\\includegraphics(?:\[[^\]]*\])?\{[^}]+\}(?:\s*\\caption\{(?:[^{}]|\{[^{}]*\})*\})?/g, (m) => `\n\\begin{figure*}[t]\n${m}\n\\end{figure*}\n`);
-      s = s.replace(/‹FGH_(\d+)›/g, (_, idx) => figHold[Number(idx)] || '');
+      s = s.replace(/‹FGH_(\d+)›/g, (_, idx) => fltHold[Number(idx)] || '');
     }
     // Strip list wrappers, spacing/layout boilerplate, and collapse redundant blank lines so zero empty highlight bars appear!
     s = s.replace(/\\(?:begin|end)\{(?:abstract|center|minipage|itemize|enumerate)\}(?:\[[^\]]*\])?(?:\{[^}]*\})?/g, '');
@@ -518,17 +538,17 @@
   function tokenizePlain(text, isEn) {
     if (!text) return [];
     if (isEn) {
-      const re = /\\setlength\{\\[A-Za-z]+\}\{[^{}]*\}|\\(?:citep|citet|citeyearpar|cite|eqref|ref|label|section|subsection|subsubsection|paragraph|textit|textbf|emph|texttt)\*?\{[^{}]*\}|\\(?:begin|end)\{(?:itemize|enumerate)\}|\\item\b|\\[%&_]|\\[A-Za-z]+|---|--|\s+|[A-Za-z0-9]+(?:['’\-][A-Za-z0-9]+)*|[^\sA-Za-z0-9]/g;
+      const re = /\\setlength\{\\[A-Za-z]+\}\{[^{}]*\}|\\(?:citep|citet|citeyearpar|cite|eqref|[Cc]?ref|label|section|subsection|subsubsection|paragraph|textit|textbf|emph|texttt)\*?\{[^{}]*\}|\\(?:begin|end)\{(?:itemize|enumerate)\}|\\item\b|\\[%&_]|\\[A-Za-z]+|---|--|\s+|[A-Za-z0-9]+(?:['’\-][A-Za-z0-9]+)*|[^\sA-Za-z0-9]/g;
       return text.match(re) || [];
     }
-    const re = /\\setlength\{\\[A-Za-z]+\}\{[^{}]*\}|\\(?:citep|citet|citeyearpar|cite|eqref|ref|label|section|subsection|subsubsection|paragraph|textit|textbf|emph|texttt)\*?\{[^{}]*\}|\\(?:begin|end)\{(?:itemize|enumerate)\}|\\item\b|\\[%&_]|\\[A-Za-z]+|---|--|[A-Za-z0-9]+(?:[.,\-–—/][A-Za-z0-9]+)*|\s+|[\u4e00-\u9fff]|[^\s\u4e00-\u9fffA-Za-z0-9]/g;
+    const re = /\\setlength\{\\[A-Za-z]+\}\{[^{}]*\}|\\(?:citep|citet|citeyearpar|cite|eqref|[Cc]?ref|label|section|subsection|subsubsection|paragraph|textit|textbf|emph|texttt)\*?\{[^{}]*\}|\\(?:begin|end)\{(?:itemize|enumerate)\}|\\item\b|\\[%&_]|\\[A-Za-z]+|---|--|[A-Za-z0-9]+(?:[.,\-–—/][A-Za-z0-9]+)*|\s+|[\u4e00-\u9fff]|[^\s\u4e00-\u9fffA-Za-z0-9]/g;
     return text.match(re) || [];
   }
 
   function tokenize(text, isEn) {
     if (!text) return [];
     const tokens = [];
-    const re = mathPattern();
+    const re = atomicDiffPattern();
     let last = 0;
     let match;
     while ((match = re.exec(text)) !== null) {
@@ -885,13 +905,14 @@
         const cells = r.split(/(?<!\\)&/).map((c) => {
           let cell = c.trim();
           let colspan = 1;
-          if (cell.startsWith('\\multicolumn')) {
-            const g1 = readBalancedGroup(cell, 12);
+          const mcIdx = cell.indexOf('\\multicolumn');
+          if (mcIdx >= 0) {
+            const g1 = readBalancedGroup(cell, mcIdx + 12);
             const g2 = g1 ? readBalancedGroup(cell, g1.end) : null;
             const g3 = g2 ? readBalancedGroup(cell, g2.end) : null;
             if (g1 && g2 && g3) {
               colspan = Number(g1.content.trim()) || 1;
-              cell = g3.content.trim();
+              cell = (cell.slice(0, mcIdx) + ' ' + g3.content + ' ' + cell.slice(g3.end)).trim();
             }
           }
           if (cell.startsWith('\\multirow')) {

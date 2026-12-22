@@ -341,6 +341,18 @@ class WorkbenchStore:
                     if k not in rec:
                         rec[k] = dv
                         changed = True
+                # Self-heal legacy float-stripped zh drafts when manuscript carries full LaTeX figure/table blocks
+                ms_zh = it.get("rev_zh") or ""
+                st_zh = rec.get("rev_zh") or ""
+                if (
+                    ("\\begin{figure" in ms_zh or "\\begin{table" in ms_zh)
+                    and ("\\begin{figure" not in st_zh and "\\begin{table" not in st_zh)
+                    and ("[图注]" in st_zh or "[表注]" in st_zh or st_zh.startswith("【") or st_zh.startswith("▸"))
+                ):
+                    rec["rev_zh"] = ms_zh
+                    if self.rev_state.get("baselineSnapshot") and iid in self.rev_state["baselineSnapshot"].get("items", {}):
+                        self.rev_state["baselineSnapshot"]["items"][iid]["rev_zh"] = ms_zh
+                    changed = True
         if changed:
             atomic_write_json(self.rev_state_path, self.rev_state)
 
