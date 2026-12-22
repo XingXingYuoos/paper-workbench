@@ -1,4 +1,8 @@
 <p align="center">
+  <img src="assets/logo.svg" alt="Paper Workbench · 三七弦旗下学术论文工作台" width="76" height="76">
+</p>
+
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/hero-banner-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/hero-banner-light.svg">
@@ -7,7 +11,7 @@
 </p>
 
 <p align="center">
-  <em>Apple Liquid Glass 客户端 × 网页端一体化工作台 —— 论文三阶段全流程、三栏同屏精修、Rebuttal 审稿回复、多论文项目中心、多文件 LaTeX（<code>\input</code>）双向同步、内置 Skill 选择器与 33 工具标准 MCP 服务。</em>
+  <em><strong>三七弦（Sanqixian）</strong>旗下学术产品 —— Apple Liquid Glass 桌面客户端 × 网页端一体化论文工作台，集 Overleaf 风格工作区 A/B 对照精修、实时/编译双模 PDF 预览、中英翻译锁定校验、Rebuttal 审稿回复、多论文项目中心、多文件 LaTeX（<code>\input</code>）双向同步、内置 Skill 选择器与 33 工具标准 MCP 服务于一体。</em>
 </p>
 
 <p align="center">
@@ -15,6 +19,7 @@
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Sanqixian-%E4%B8%89%E4%B8%83%E5%BC%A6%E6%97%97%E4%B8%8B%E4%BA%A7%E5%93%81-C49B57?style=flat&labelColor=252420" alt="三七弦旗下产品">
   <img src="https://img.shields.io/badge/Desktop%20%2B%20Web-Windows%20WebView2%20%7C%20Tauri%20v2-0071E3?style=flat&labelColor=1D1D1F" alt="客户端与网页端打通">
   <img src="https://img.shields.io/badge/Python-3.11%2B%20(%E9%9B%B6%E4%BE%9D%E8%B5%96)-3A3A3C?style=flat&labelColor=1D1D1F" alt="Python 3.11+ 零依赖">
   <img src="https://img.shields.io/badge/MCP-33%20Tools%20%7C%20HTTP%20%2B%20Stdio-0071E3?style=flat&labelColor=1D1D1F" alt="MCP 33 工具">

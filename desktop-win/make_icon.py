@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Generate crisp multi-resolution Apple-style Paper Workbench icon (.ico) using stdlib only."""
+"""Build multi-resolution Sanqixian-family Paper Workbench icon (app.ico) using Python stdlib only.
+
+Packs pre-rendered true-alpha PNG frames from desktop-win/icons/ (generated from static/logo.svg
+and static/favicon.svg) into a Windows Vista+/10/11 multi-size ICO (256, 128, 64, 48, 32, 24, 16 px).
+Falls back to a zero-dependency Obsidian | Porcelain split-folio procedural renderer if frames are absent.
+"""
 from __future__ import annotations
 
 import math
 import struct
 import zlib
 from pathlib import Path
+
+ICO_SIZES = [256, 128, 64, 48, 32, 24, 16]
 
 
 def _png_chunk(tag: bytes, data: bytes) -> bytes:
@@ -23,96 +30,62 @@ def _encode_png(width: int, height: int, rgba: bytearray) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
 
 
-def _blend(dst_r: int, dst_g: int, dst_b: int, dst_a: int, src_r: int, src_g: int, src_b: int, cov: float) -> tuple[int, int, int, int]:
-    if cov <= 0.0:
-        return dst_r, dst_g, dst_b, dst_a
-    if cov >= 1.0:
-        return src_r, src_g, src_b, 255
-    a_s = cov
-    a_d = dst_a / 255.0
-    out_a = a_s + a_d * (1.0 - a_s)
-    if out_a <= 1e-6:
-        return 0, 0, 0, 0
-    r = int(round((src_r * a_s + dst_r * a_d * (1.0 - a_s)) / out_a))
-    g = int(round((src_g * a_s + dst_g * a_d * (1.0 - a_s)) / out_a))
-    b = int(round((src_b * a_s + dst_b * a_d * (1.0 - a_s)) / out_a))
-    return max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)), max(0, min(255, int(round(out_a * 255))))
+def _squircle_sdf(px: float, py: float, cx: float, cy: float, half: float, n: float = 4.8) -> float:
+    dx = abs(px - cx) / max(half, 1e-6)
+    dy = abs(py - cy) / max(half, 1e-6)
+    val = (dx**n + dy**n) ** (1.0 / n)
+    return (val - 1.0) * half
 
 
-def _rounded_rect_sdf(px: float, py: float, cx: float, cy: float, half_w: float, half_h: float, radius: float) -> float:
-    dx = abs(px - cx) - (half_w - radius)
-    dy = abs(py - cy) - (half_h - radius)
-    qx = max(dx, 0.0)
-    qy = max(dy, 0.0)
-    return math.hypot(qx, qy) + min(max(dx, dy), 0.0) - radius
-
-
-def render_icon(size: int) -> bytes:
+def _fallback_render_png(size: int) -> bytes:
+    """Zero-dependency fallback: Obsidian | Porcelain split folio with brushed champagne spine."""
     buf = bytearray(size * size * 4)
     s = float(size)
-    half = s * 0.44
     cx = cy = s * 0.5
-    rad = s * 0.21
+    half = s * 0.468
     aa = max(1.0, s / 64.0)
-
-    # Three crisp paper bars + Apple blue accent inside squircle
-    bar_x0 = s * 0.28
-    bar_x1 = s * 0.72
-    bar_x1_short = s * 0.58
-    bar_h = max(1.4, s * 0.042)
-    bars = [
-        (s * 0.36, bar_x1, (255, 255, 255)),
-        (s * 0.50, bar_x1, (219, 234, 254)),
-        (s * 0.64, bar_x1_short, (147, 197, 253)),
-    ]
+    spine_hw = max(0.75, s * 0.008)
 
     for y in range(size):
         for x in range(size):
-            px = x + 0.5
-            py = y + 0.5
-            d = _rounded_rect_sdf(px, py, cx, cy, half, half, rad)
+            px, py = x + 0.5, y + 0.5
+            d = _squircle_sdf(px, py, cx, cy, half)
             if d > aa:
                 continue
-            cov_bg = max(0.0, min(1.0, 0.5 - d / aa))
-            # Cool obsidian-to-sapphire gradient (#132238 -> #0071e3)
-            t = max(0.0, min(1.0, (0.35 * px + 0.65 * py) / s))
-            r = int(round(19 * (1.0 - t) + 12 * t))
-            g = int(round(34 * (1.0 - t) + 92 * t))
-            b = int(round(58 * (1.0 - t) + 196 * t))
-            a = int(round(255 * cov_bg))
-
-            # Subtle inner top glass highlight
-            if d < -s * 0.015 and py < s * 0.42:
-                hl = (1.0 - py / (s * 0.42)) * 0.14
-                r, g, b, a = _blend(r, g, b, a, 255, 255, 255, hl * cov_bg)
-
-            # Document rule lines
-            for by, bx1, col in bars:
-                bcx = (bar_x0 + bx1) * 0.5
-                bhw = (bx1 - bar_x0) * 0.5
-                bd = _rounded_rect_sdf(px, py, bcx, by, bhw, bar_h, bar_h)
-                if bd < aa:
-                    bcov = max(0.0, min(1.0, 0.5 - bd / aa)) * cov_bg
-                    r, g, b, a = _blend(r, g, b, a, col[0], col[1], col[2], bcov)
-
-            # Small precision Apple-blue/coral seal dot on bottom-right
-            dot_d = math.hypot(px - s * 0.68, py - s * 0.64) - s * 0.065
-            if dot_d < aa:
-                dcov = max(0.0, min(1.0, 0.5 - dot_d / aa)) * cov_bg
-                r, g, b, a = _blend(r, g, b, a, 56, 189, 248, dcov)
-
+            cov = max(0.0, min(1.0, 0.5 - d / aa))
+            t = max(0.0, min(1.0, (0.3 * px + 0.7 * py) / s))
+            if abs(px - cx) <= spine_hw:
+                r, g, b = 196, 155, 87
+            elif px < cx:
+                r = int(round(49 * (1.0 - t) + 23 * t))
+                g = int(round(48 * (1.0 - t) + 22 * t))
+                b = int(round(43 * (1.0 - t) + 19 * t))
+            else:
+                r = int(round(253 * (1.0 - t) + 228 * t))
+                g = int(round(251 * (1.0 - t) + 219 * t))
+                b = int(round(247 * (1.0 - t) + 204 * t))
             idx = (y * size + x) * 4
             buf[idx] = r
             buf[idx + 1] = g
             buf[idx + 2] = b
-            buf[idx + 3] = a
-
+            buf[idx + 3] = int(round(255 * cov))
     return _encode_png(size, size, buf)
 
 
-def write_ico(out_path: Path) -> None:
-    sizes = [256, 64, 48, 32, 16]
-    images = [(sz, render_icon(sz)) for sz in sizes]
+def load_icon_frames(icons_dir: Path) -> list[tuple[int, bytes]]:
+    frames: list[tuple[int, bytes]] = []
+    for sz in ICO_SIZES:
+        frame_path = icons_dir / f"icon_{sz}.png"
+        if frame_path.is_file():
+            frames.append((sz, frame_path.read_bytes()))
+        else:
+            frames.append((sz, _fallback_render_png(sz)))
+    return frames
+
+
+def write_ico(out_path: Path, icons_dir: Path | None = None) -> None:
+    src_dir = icons_dir or (out_path.parent / "icons")
+    images = load_icon_frames(src_dir)
     header = struct.pack("<HHH", 0, 1, len(images))
     offset = 6 + 16 * len(images)
     entries = bytearray()
@@ -127,6 +100,7 @@ def write_ico(out_path: Path) -> None:
 
 
 if __name__ == "__main__":
-    dest = Path(__file__).resolve().parent / "app.ico"
-    write_ico(dest)
-    print(f"Wrote {dest} ({dest.stat().st_size} bytes)")
+    here = Path(__file__).resolve().parent
+    dest = here / "app.ico"
+    write_ico(dest, here / "icons")
+    print(f"Wrote {dest} ({dest.stat().st_size} bytes, {len(ICO_SIZES)} resolutions)")

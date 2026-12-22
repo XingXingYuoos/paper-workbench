@@ -520,9 +520,12 @@ def make_handler(
                     return
                 fp = STATIC_DIR / rel
                 if fp.is_file():
-                    ctype = mimetypes.guess_type(str(fp))[0] or "application/octet-stream"
-                    if fp.suffix in (".html", ".css", ".js", ".svg"):
-                        ctype += "; charset=utf-8"
+                    if fp.suffix == ".svg":
+                        ctype = "image/svg+xml; charset=utf-8"
+                    else:
+                        ctype = mimetypes.guess_type(str(fp))[0] or "application/octet-stream"
+                        if fp.suffix in (".html", ".css", ".js"):
+                            ctype += "; charset=utf-8"
                     self._send_bytes(fp.read_bytes(), ctype, "no-cache")
                     return
                 self._send_json({"error": "not_found"}, HTTPStatus.NOT_FOUND)

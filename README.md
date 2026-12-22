@@ -1,4 +1,8 @@
 <p align="center">
+  <img src="assets/logo.svg" alt="Paper Workbench · Sanqixian (三七弦)" width="76" height="76">
+</p>
+
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/hero-banner-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/hero-banner-light.svg">
@@ -7,7 +11,7 @@
 </p>
 
 <p align="center">
-  <em>Apple Liquid Glass Desktop Client &amp; Web Studio — Three-Stage Paper Lifecycle, Three-Pane Precision Revision, Rebuttal Studio, Multi-Paper Project Hub, Multi-File LaTeX (<code>\input</code>) Sync, Built-in Skills Selector, and a 33-Tool Standard MCP Server.</em>
+  <em>A <strong>Sanqixian (三七弦)</strong> Academic Product — Apple Liquid Glass Desktop Client &amp; Web Studio for Overleaf-Style Split Revision, Live/Compiled PDF Preview, Bilingual Translation, Rebuttal Studio, Multi-Paper Project Hub, Multi-File LaTeX (<code>\input</code>) Sync, Built-in Skills Selector, and a 33-Tool Standard MCP Server.</em>
 </p>
 
 <p align="center">
@@ -15,6 +19,7 @@
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Sanqixian-%E4%B8%89%E4%B8%83%E5%BC%A6%E6%97%97%E4%B8%8B%E4%BA%A7%E5%93%81-C49B57?style=flat&labelColor=252420" alt="Sanqixian Product Family">
   <img src="https://img.shields.io/badge/Desktop%20%2B%20Web-Windows%20WebView2%20%7C%20Tauri%20v2-0071E3?style=flat&labelColor=1D1D1F" alt="Desktop + Web Unified">
   <img src="https://img.shields.io/badge/Python-3.11%2B%20(Zero%20Deps)-3A3A3C?style=flat&labelColor=1D1D1F" alt="Python 3.11+ Zero Deps">
   <img src="https://img.shields.io/badge/MCP-33%20Tools%20%7C%20HTTP%20%2B%20Stdio-0071E3?style=flat&labelColor=1D1D1F" alt="MCP 33 Tools">

@@ -133,7 +133,7 @@ namespace PaperWorkbenchDesktop
             _smokeMode = smokeMode;
             _smokeLogPath = smokeLogPath;
 
-            Text = "Paper Workbench";
+            Text = "Paper Workbench · 三七弦";
             BackColor = Color.FromArgb(245, 245, 247);
             StartPosition = FormStartPosition.CenterScreen;
             Size = new Size(1460, 920);
