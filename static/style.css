@@ -134,7 +134,7 @@ a:hover { text-decoration: underline; }
   transition: grid-template-columns 220ms var(--al-ease);
 }
 .desktop-frame.rail-collapsed {
-  --pw-rail-w: 66px;
+  --pw-rail-w: 0px;
 }
 
 .pw-rail {
@@ -149,6 +149,24 @@ a:hover { text-decoration: underline; }
   min-width: 0;
   overflow: hidden;
   z-index: 40;
+  transition: opacity 160ms var(--al-ease), padding 180ms var(--al-ease);
+}
+.desktop-frame.rail-collapsed .pw-rail {
+  padding: 0;
+  border-right: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.rail-toggle-topbar {
+  height: 27px;
+  padding: 0 7px;
+  border-radius: 8px;
+  color: var(--al-ink-2);
+  flex-shrink: 0;
+}
+.rail-toggle-topbar[aria-pressed="true"] {
+  background: var(--al-accent-soft);
+  color: var(--al-accent);
 }
 .pw-rail-top, .pw-rail-bottom { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 
@@ -229,9 +247,6 @@ a:hover { text-decoration: underline; }
 .desktop-frame.rail-collapsed .pw-brand-copy,
 .desktop-frame.rail-collapsed .pw-nav-label,
 .desktop-frame.rail-collapsed .pw-nav-badge { display: none; }
-.desktop-frame.rail-collapsed .pw-brand-tile,
-.desktop-frame.rail-collapsed .pw-nav-btn { justify-content: center; padding: 0; width: 44px; margin-inline: auto; }
-.desktop-frame.rail-collapsed .pw-brand-tile { height: 44px; }
 
 /* ---- App Shell & Modes ---- */
 .app-shell {

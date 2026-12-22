@@ -200,6 +200,12 @@
   function applyShellState() {
     $('desktop-frame').classList.toggle('rail-collapsed', app.railCollapsed);
     $('rail-collapse-label').textContent = app.railCollapsed ? '展开导航' : '收起导航';
+    const topRailBtn = $('btn-topbar-rail');
+    if (topRailBtn) {
+      topRailBtn.setAttribute('aria-pressed', String(!app.railCollapsed));
+      topRailBtn.title = app.railCollapsed ? '展开左侧导航栏 (快捷键 \\)' : '收起左侧导航栏 (快捷键 \\)';
+      $('topbar-rail-label').hidden = !app.railCollapsed;
+    }
 
     const wsEl = $('workspace');
     wsEl.classList.toggle('sidebar-collapsed', app.sidebarCollapsed);
@@ -2186,11 +2192,13 @@
   // =========================================================================
   function wireEvents() {
     // Activity Rail & Shell
-    $('btn-rail-collapse').addEventListener('click', () => {
+    const toggleRail = () => {
       app.railCollapsed = !app.railCollapsed;
       savePref('pw:railCollapsed', app.railCollapsed ? '1' : '0');
       applyShellState();
-    });
+    };
+    $('btn-rail-collapse').addEventListener('click', toggleRail);
+    $('btn-topbar-rail').addEventListener('click', toggleRail);
     $('btn-toggle-sidebar').addEventListener('click', () => {
       app.sidebarCollapsed = !app.sidebarCollapsed;
       savePref('pw:sidebarCollapsed', app.sidebarCollapsed ? '1' : '0');
@@ -3196,7 +3204,8 @@
       if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (app.mode === 'revision') {
-        if (e.key === '[') { e.preventDefault(); $('btn-toggle-sidebar').click(); }
+        if (e.key === '\\') { e.preventDefault(); $('btn-topbar-rail').click(); }
+        else if (e.key === '[') { e.preventDefault(); $('btn-toggle-sidebar').click(); }
         else if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); stepRev(1); }
         else if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); stepRev(-1); }
         else if (e.key === 'a' || e.key === 'A') { e.preventDefault(); setRevStatus('approved'); }

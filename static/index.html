@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eef4fd">
 <title>Paper Workbench · 学术论文精修与审稿回复工作台</title>
-<link rel="stylesheet" href="/style.css?v=2.2.0">
+<link rel="stylesheet" href="/style.css?v=2.2.1">
 </head>
 <body>
 <div class="desktop-frame" id="desktop-frame">
@@ -80,6 +80,10 @@
     <!-- Translucent Optical Topbar -->
     <header class="topbar">
       <div class="brand">
+        <button type="button" class="btn btn-sm btn-quiet rail-toggle-topbar" id="btn-topbar-rail" aria-pressed="false" title="收起/展开左侧导航栏 (快捷键 \)">
+          <svg class="icon" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M7.5 4v12"/></svg>
+          <span id="topbar-rail-label" hidden>导航</span>
+        </button>
         <div class="brand-text">
           <div class="brand-name-row">
             <div class="menu-wrap project-menu-wrap">
@@ -1392,6 +1396,6 @@
 </dialog>
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-<script src="/app.js?v=2.2.0"></script>
+<script src="/app.js?v=2.2.1"></script>
 </body>
 </html>
