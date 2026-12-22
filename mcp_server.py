@@ -355,9 +355,15 @@ RESOURCES_LIST: list[dict[str, Any]] = [
 class WorkbenchMCPServer:
     """Stateless-friendly JSON-RPC 2.0 MCP dispatcher backed by WorkbenchStore."""
 
-    def __init__(self, store: WorkbenchStore) -> None:
-        self.store = store
+    def __init__(self, store_or_provider: Any) -> None:
+        self._store_or_provider = store_or_provider
         self._sessions: set[str] = set()
+
+    @property
+    def store(self) -> WorkbenchStore:
+        if callable(self._store_or_provider):
+            return self._store_or_provider()
+        return self._store_or_provider
 
     def create_session(self) -> str:
         sid = uuid.uuid4().hex

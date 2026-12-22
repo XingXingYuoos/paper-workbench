@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <em>零第三方 Python 依赖、原生支持 TexLite / Overleaf / 本地 `.tex`、内置 Skill 选择器与 29 项标准 MCP 工具的双模式学术工作台。</em>
+  <em>Apple Liquid Glass 桌面端学术工作台 —— 融合三栏同屏精修、Rebuttal 审稿回复、多论文项目中心、多文件 LaTeX（<code>\input</code>）双向同步、内置 Skill 选择器与 29 工具标准 MCP 服务。</em>
 </p>
 
 <p align="center">
@@ -15,7 +15,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-3.10%2B%20(Zero%20Deps)-3A3A3C?style=flat&labelColor=1D1D1F" alt="Python 3.10+ 零依赖">
+  <img src="https://img.shields.io/badge/Desktop-Windows%20WebView2%20%7C%20Tauri%20v2-0071E3?style=flat&labelColor=1D1D1F" alt="桌面客户端">
+  <img src="https://img.shields.io/badge/Python-3.11%2B%20(%E9%9B%B6%E4%BE%9D%E8%B5%96)-3A3A3C?style=flat&labelColor=1D1D1F" alt="Python 3.11+ 零依赖">
   <img src="https://img.shields.io/badge/MCP-29%20Tools%20%7C%20HTTP%20%2B%20Stdio-0071E3?style=flat&labelColor=1D1D1F" alt="MCP 29 工具">
   <img src="https://img.shields.io/badge/LaTeX-TexLite%20%7C%20Overleaf%20%7C%20Local-3A3A3C?style=flat&labelColor=1D1D1F" alt="LaTeX 后端">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3A3A3C?style=flat&labelColor=1D1D1F" alt="MIT 许可"></a>
@@ -29,123 +30,52 @@
   </picture>
 </p>
 
-## 实机界面预览
+## v2.0 桌面版核心升级
 
-直接采自内置合成演示工作区（`python server.py --port 18092`），搭载全自托管 SIL OFL-1.1 免费商用字族与 **Apple × Linear 光学漆面**浅色界面：
+1. **Windows 原生 WebView2 桌面客户端（`desktop-win/`）+ 跨平台 Tauri v2 脚手架（`tauri/`）**
+   - 双击 `PaperWorkbench.exe` 即可运行，**零黑框启动**，通过 Win32 Job Object 托管 Python 子进程生命周期（关闭窗口即自动清理后台进程）；支持动态环回端口（`127.0.0.1:0`）、DNS Rebinding `Host` 白名单校验及写接口 CSRF 防护。
+   - **Apple Liquid Glass 视觉**：冷瓷渐变画布、毛玻璃左侧活动栏与顶部控制条、全自托管 SIL OFL-1.1 字体栈（零外网 CDN）。
 
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="assets/showcase-revision.png" alt="Paper Workbench 论文精修模式" width="100%">
-      <br/>
-      <strong>01 · 论文精修模式（Revision Studio）</strong><br/>
-      <sub>中英双语逐字 Diff 高亮、IME 安全中文编辑、待同步队列与审稿意见双向关联</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="assets/showcase-rebuttal.png" alt="Paper Workbench 审稿回复模式" width="100%">
-      <br/>
-      <strong>02 · 审稿回复模式（Rebuttal Studio）</strong><br/>
-      <sub>多审稿人工作台、暖橙 Weakness 卡片、最终版/工作区双栏与严格英文字符计数</sub>
-    </td>
-  </tr>
-</table>
+2. **三栏同屏精修 × Rebuttal 双模式一体化**
+   - **三栏精修视图（`① 原稿标红 | ② AI 拟改加粗 | ③ 最终定稿`）**：层级无损 Diff、悬停段落一键「**采用此段 →**」与整节「**全用 →**」、支持撤销、定稿栏「**编辑 / 比原稿 / 比 AI**」切换、比例同步滚动、`\cite{}` 净读折叠、中文 IME 安全输入以及「中文已改、待同步英文」自动追踪。
+   - **Rebuttal 工作室 & 双向桥接**：审稿人分组管理、最终版与工作区编辑、严格 Unicode 字符上限检测（空格/标点/换行全计入）、可选 Codex 自动整合、20 版历史回滚、离线单文件 HTML 导出以及与正文段落的双向联动跳转。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/divider-light.svg">
-    <img src="assets/divider-light.svg" width="100%" alt="">
-  </picture>
-</p>
-
-## 核心特性
-
-1. **双模式一体化工作台（`论文精修 Revision` ↔ `审稿回复 Rebuttal`）**
-   - 统一采用 **Apple × Linear 光学漆面**浅色视觉体系（纯白瓷画布 `#FFFFFF`、无描边浅灰功能区 `#F5F5F7`、钛金炭墨 `#1D1D1F`、苹果强调蓝 `#0071E3`），全自托管 SIL OFL-1.1 字体（`Inter` / `Noto Sans SC` / `Noto Serif SC` / `Fragment Mono`），零外网 CDN 依赖。
-   - **论文精修模式（Revision Studio）**：中英双语逐词/逐字高亮 Diff（涉及修改的原文标红 `#D70015`，修改后内容加粗 `#1D1D1F`；支持上下对照 / 行内修订 / 左右双栏、删除线开关、淡蓝底开关、`\cite{}` 净读折叠）、输入法安全（IME-safe）的中文直接编辑、自动追踪「中文已改、待同步英文 LaTeX」队列、审定状态流转与批注记录。
-   - **审稿回复模式（Rebuttal Studio）**：多审稿人管理、橙色暖调 Weakness 卡片高亮、原文支持自由框选及一键复制（英文 / 中文 / 中英 / 全部）、每位审稿人独立的「**01 最终版**」与「**02 工作区**」、**严格英文字符统计**（按 Unicode 代码点计入空格、标点和换行，超限时自动拦截复制与导出且绝不截断原文）、可选本机 Codex CLI 自动整合与超限二次压缩、20 版历史回滚与过期提示、JSON 材料导入导出，以及**一键导出离线单文件 HTML 网页**。
-   - **审稿回复 ↔ 论文精修双向桥接**：可将每条审稿意见关联至一个或多个论文修订段落（如 `intro-p1`、`method-p1`），在审稿意见卡片上实时展示对应段落的修订/推送状态并一键跳转，同时在论文精修区反向显示关联的审稿意见。
-
-2. **可插拔 LaTeX 后端层（`backends/`）—— 原生优先支持 TexLite**
-   - **TexLite（一等原生支持）**：通过环境变量（`TEXLITE_URL` / `TEXLITE_USERNAME` / `TEXLITE_PASSWORD`）、`.texlite.env` 或自动读取 `~/.config/texlite-bridge/config.json` 连接（凭据严格保留在服务端，绝不发送给浏览器）。支持在线拉取与切换 TexLite 项目、原子 `PUT /api/projects/:id/file` 实时触发浏览器 Yjs 刷新、安全唯一锚点多段补丁推送、远程编译与站内 PDF 预览、以及行内审阅评论查看与回复。
-   - **Overleaf MCP**：推送前自动创建版本快照（`create_version`）、支持直接替换或 Track Changes 修订痕迹、云端编译与 PDF 缓存预览。
-   - **本地 `.tex` 文件夹（100% 离线）**：安全锚点替换 + 推送前自动留存本地时间戳快照 + 可选本机 `latexmk` / `pdflatex` 编译 + 本地行内评论。
-
-3. **内置 Skill 选择器（`skills_registry.py`）**
-   - 自动扫描内置 `./skills`、用户自定义 `data/custom_skills`（已 gitignore）、`WORKBENCH_SKILLS_DIRS`、同级学术 Skill 仓库、`~/.agents/skills` 与 `~/.claude/skills` 下的标准 `SKILL.md`。
-   - 在顶部 `Skills` 弹窗中勾选启用的 Skill 会持久化保存，并**真实联动三大工作流**：
-     1. 暴露给 MCP（`skills_get_active` / `skills_compose_prompt`），让任何接入的 AI 助手自动遵循你在界面选中的写作/回复规范；
-     2. 自动注入本机 Codex 审稿回复整合提示词；
-     3. 在论文精修与审稿回复区均可一键点击「**复制当前段落/回复 + 已选 Skill 提示词**」。
-
-4. **完整标准 MCP 服务端（JSON-RPC 2.0 · `2025-03-26` / `2024-11-05`）**
-   - **Streamable HTTP**：直接挂载在 `server.py` 的 `/mcp` 端点。
-   - **独立 Stdio 入口**：`mcp_stdio.py` 支持 `--data-dir` 本地直连模式或 `--url http://127.0.0.1:18092/mcp` 代理模式（与浏览器共享实时状态）。
-   - 共暴露 **29 个类型化 MCP 工具**与 **5 个实时资源**，点击顶部 `MCP` 按钮可一键复制客户端配置。
-
-5. **Git 合并友好与边用边记反馈闭环**
-   - 平台源码与单篇论文数据彻底隔离：所有运行数据、草稿、备份、自定义 Skill 均位于 `--data-dir`（默认 `./data/`，已加入 `.gitignore`），后续拉取上游更新零冲突。
-   - 顶部内置「**使用问题记录**」按钮，改论文过程中遇到任何交互或功能摩擦，5 秒记录并自动同步写入 `<data_dir>/usage_issues.md` 与 JSON，方便后续整理为提交合并回主仓。
+3. **多论文项目中心 & 多文件 LaTeX（`\input`）支持**
+   - **顶部快捷项目切换胶囊**：一键切换不同论文工作区，或直达已配置的 **TexLite 远端项目**。
+   - **四分页论文项目中心**：
+     1. **我的工作区**：独立数据隔离、项目卡片进度条、重命名与目标期刊修改；
+     2. **TexLite 项目库**：自动列出并搜索远端论文项目、挑选项目内任意 `.tex` 文件一键导入；
+     3. **本地 `.tex` 导入**：原生系统文件选择器选取 `.tex`，支持按章节/自然段导入；
+     4. **Overleaf 与连接配置**：支持在桌面端直接配置并测试 TexLite 与 Overleaf MCP 凭据（仅保存在本地私有 `.env`，密码与 Token 绝不回传浏览器）。
+   - **多文件 `\input` / `\include` 递归展开**：导入 `main.tex` 时自动解析引用子文件，推送时按每个段落实际所属的 `.tex` 文件安全锚点回写；Overleaf 默认启用严格 `create_version` 快照保护（fail-closed）。
 
 ---
 
-## 快速启动（仅需 Python 3.10+）
+## 快速使用
+
+### 方式 A：构建 Windows 桌面客户端（零第三方 Python 依赖）
+
+前置需求：**Python 3.11+**、Windows 10/11 自带 WebView2 Runtime 与 .NET Framework 4.8：
+
+```powershell
+git clone https://github.com/XingXingYuoos/paper-workbench.git
+cd paper-workbench
+powershell -NoProfile -ExecutionPolicy Bypass -File .\desktop-win\build.ps1
+```
+
+构建完成后会在 `dist\PaperWorkbench\PaperWorkbench.exe` 生成可执行程序，并在桌面创建 **Paper Workbench** 快捷方式。
+
+### 方式 B：浏览器 / 命令行模式（Windows / macOS / Linux）
 
 ```bash
 git clone https://github.com/XingXingYuoos/paper-workbench.git
 cd paper-workbench
 
-# Linux / macOS
+# 多工作区桌面模式
+python3 server.py --host 127.0.0.1 --port 18092 --desktop-mode
+
+# 或单目录模式
 ./start.sh
-
-# Windows
-python -u server.py --host 127.0.0.1 --port 18092
-```
-
-浏览器访问 `http://127.0.0.1:18092`。首次运行会自动将 `examples/demo_workspace/` 的干净合成示例复制到 `data/`，开箱即可体验论文精修、审稿回复与双向关联。
-
----
-
-## 一键导入你的论文（`import_tex.py`）
-
-```bash
-# 从 TexLite 在线导入
-python3 import_tex.py --from-texlite --project "MyPaper" --tex-file main.tex --brand "MyPaper" --venue "NeurIPS 2026"
-
-# 从 Overleaf MCP 导入
-python3 import_tex.py --from-overleaf --tex-file main.tex --brand "MyPaper" --venue "IEEE TPAMI"
-
-# 从本地 .tex 文件导入
-python3 import_tex.py /path/to/main.tex --brand "MyPaper" --venue "ICLR 2027"
-```
-
----
-
-## MCP 客户端接入示例
-
-### Streamable HTTP（推荐）
-
-```json
-{
-  "mcpServers": {
-    "paper-workbench": {
-      "url": "http://127.0.0.1:18092/mcp"
-    }
-  }
-}
-```
-
-### Stdio 代理模式（兼容仅支持 stdio 的客户端）
-
-```json
-{
-  "mcpServers": {
-    "paper-workbench": {
-      "command": "python",
-      "args": ["mcp_stdio.py", "--url", "http://127.0.0.1:18092/mcp"]
-    }
-  }
-}
 ```
 
 ---

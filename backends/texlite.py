@@ -75,9 +75,11 @@ class TexLiteBackend(LatexBackend):
         cookie_path: Path | None = None,
         opener: urllib.request.OpenerDirector | None = None,
         config_path: Path | None = None,
+        global_env_dir: Path | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self.data_dir = data_dir
+        self.global_env_dir = global_env_dir
         self.snapshot_dir = (data_dir / "snapshots") if data_dir else (Path.cwd() / "data" / "snapshots")
 
         file_env: dict[str, str] = {}
@@ -89,6 +91,8 @@ class TexLiteBackend(LatexBackend):
             candidates.append(Path(os.environ["TEXLITE_ENV_FILE"]))
         if data_dir:
             candidates.extend([data_dir / ".texlite.env", data_dir / ".env"])
+        if global_env_dir:
+            candidates.extend([global_env_dir / ".texlite.env", global_env_dir / ".env"])
         candidates.extend([repo_root / ".texlite.env", repo_root / ".env"])
         for cand in candidates:
             if cand.is_file():
@@ -263,6 +267,8 @@ class TexLiteBackend(LatexBackend):
             "type": self.backend_type,
             "name": self.display_name,
             "configured": self.configured,
+            "baseUrl": self._base_url,
+            "username": self._username,
             "activeProjectId": self.active_project_id,
             "activeProjectName": self.active_project_name or self.active_project_ref,
             "projectUrl": self._project_url(self.active_project_id),

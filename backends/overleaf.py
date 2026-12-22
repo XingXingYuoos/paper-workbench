@@ -28,6 +28,74 @@ from .base import (
     utc_now,
 )
 
+_SNAPSHOT_ERROR_RE = re.compile(
+    r"(?:\b(?:error|failed|failure|denied|forbidden|unauthorized|exception|invalid|unable\s+to|cannot|not\s+found|timed?\s*out)\b|"
+    r"失败|错误|拒绝|未找到|无法|异常|超时)",
+    re.I,
+)
+_SNAPSHOT_CONFIRM_RE = re.compile(
+    r"(?:\b(?:created|saved|labeled|labelled|ok|success|succeeded|snapshot)\b|"
+    r"\b(?:version|id|label)\s*(?:#|:|=|\s)\s*[A-Za-z0-9_-]+|"
+    r"已创建|已保存|已标记|创建成功|保存成功|快照成功)",
+    re.I,
+)
+
+
+def validate_snapshot_response(raw: Any) -> str:
+    """Strictly validate Overleaf `create_version` response semantics."""
+    if not isinstance(raw, str):
+        raise LatexBackendError(
+            f"Overleaf create_version 返回非文本响应（type={type(raw).__name__}），无法确认快照已创建。"
+        )
+    text = raw.strip()
+    if not text:
+        raise LatexBackendError("Overleaf create_version 返回空响应，无法确认历史快照已创建。")
+    if text[0] in ("{", "[", '"') or text.lower() in ("null", "true", "false") or re.fullmatch(r"-?\d+(?:\.\d+)?", text):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            parsed = None
+        else:
+            if parsed is None or parsed is False or parsed == "" or parsed == [] or parsed == {}:
+                raise LatexBackendError(f"Overleaf create_version 返回无效/空 JSON 结果：{text[:120]}")
+            if isinstance(parsed, dict):
+                if parsed.get("error") or parsed.get("isError") is True:
+                    raise LatexBackendError(f"Overleaf create_version 返回错误：{text[:200]}")
+                if parsed.get("ok") is False or parsed.get("success") is False:
+                    raise LatexBackendError(f"Overleaf create_version 返回未成功状态：{text[:200]}")
+                status_val = str(parsed.get("status", "")).strip().lower()
+                if status_val in ("error", "failed", "failure", "denied", "rejected", "skipped"):
+                    raise LatexBackendError(f"Overleaf create_version 返回失败状态 ({status_val})：{text[:200]}")
+                has_confirm_field = (
+                    parsed.get("ok") is True
+                    or parsed.get("success") is True
+                    or status_val in ("ok", "success", "created", "saved", "labeled", "labelled")
+                    or any(
+                        parsed.get(k) not in (None, "", False) and bool(str(parsed.get(k)).strip())
+                        for k in ("id", "version", "versionId", "labelId", "v")
+                    )
+                )
+                if not has_confirm_field:
+                    raise LatexBackendError(
+                        f"Overleaf create_version 响应缺少可验证的成功/版本标识字段：{text[:200]}"
+                    )
+                return text
+            if isinstance(parsed, str):
+                text = parsed.strip()
+                if not text:
+                    raise LatexBackendError("Overleaf create_version 返回空字符串结果，无法确认历史快照已创建。")
+            else:
+                raise LatexBackendError(
+                    f"Overleaf create_version 返回无法识别的 JSON 类型：{text[:120]}"
+                )
+    if _SNAPSHOT_ERROR_RE.search(text):
+        raise LatexBackendError(f"Overleaf create_version 返回失败或错误消息：{text[:200]}")
+    if not _SNAPSHOT_CONFIRM_RE.search(text):
+        raise LatexBackendError(
+            f"Overleaf create_version 返回内容无法从协议明确确认快照已创建：{text[:200]}"
+        )
+    return text
+
 
 class OverleafBackend(LatexBackend):
     backend_type = "overleaf"
@@ -41,8 +109,10 @@ class OverleafBackend(LatexBackend):
         mcp_url: str | None = None,
         token: str | None = None,
         project_url: str | None = None,
+        global_env_dir: Path | None = None,
     ) -> None:
         self._lock = threading.RLock()
+        self.global_env_dir = global_env_dir
         self._req_id = 0
         self._session_id: str | None = None
         self._initialized = False
@@ -62,6 +132,8 @@ class OverleafBackend(LatexBackend):
             candidates.append(Path(os.environ["OVERLEAF_ENV_FILE"]))
         if data_dir:
             candidates.extend([data_dir / ".overleaf.env", data_dir / ".env"])
+        if global_env_dir:
+            candidates.extend([global_env_dir / ".overleaf.env", global_env_dir / ".env"])
         candidates.extend([
             repo_root / ".overleaf.env",
             repo_root / ".env",
@@ -109,6 +181,7 @@ class OverleafBackend(LatexBackend):
             "type": self.backend_type,
             "name": self.display_name,
             "configured": self.configured,
+            "mcpUrl": self._mcp_url,
             "activeProjectId": self.project_id,
             "activeProjectName": f"Overleaf {self.project_id[:8]}" if self.project_id else "",
             "projectUrl": self.project_url,
@@ -205,6 +278,8 @@ class OverleafBackend(LatexBackend):
             },
         }
         msgs = self._post_raw(init_req, timeout=30)
+        if not msgs:
+            raise LatexBackendError("Overleaf initialize 返回空响应（未收到服务端结果）。")
         for m in msgs:
             if "error" in m:
                 raise LatexBackendError(f"Overleaf 初始化失败: {m['error']}")
@@ -228,11 +303,13 @@ class OverleafBackend(LatexBackend):
                     }
                     msgs = self._post_raw(req, timeout=timeout)
                     if not msgs:
-                        return ""
+                        raise LatexBackendError(f"Overleaf MCP {name} 返回空响应（未收到 JSON-RPC result）。")
                     msg = msgs[-1]
                     if "error" in msg:
                         raise LatexBackendError(f"Overleaf MCP {name} error: {msg['error']}")
-                    res = msg.get("result", {})
+                    if "result" not in msg or not isinstance(msg.get("result"), dict):
+                        raise LatexBackendError(f"Overleaf MCP {name} 响应缺少有效的 result 对象。")
+                    res = msg["result"]
                     content = res.get("content") or []
                     parts = [
                         c.get("text", "")
@@ -310,6 +387,7 @@ class OverleafBackend(LatexBackend):
         track_changes: bool = False,
         version_comment: str = "",
         project_ref: str | None = None,
+        allow_skip_snapshot: bool = False,
     ) -> dict[str, Any]:
         live_tex = self.read_file(path, project_ref=project_ref)
         patched = apply_unique_anchor_patches(live_tex, patches)
@@ -318,7 +396,11 @@ class OverleafBackend(LatexBackend):
             try:
                 snap = self.create_snapshot(version_comment or "Before Paper Workbench Push")
             except Exception as exc:
-                snap = {"ok": False, "message": f"版本快照创建跳过: {exc}"}
+                if not allow_skip_snapshot:
+                    raise LatexBackendError(
+                        f"写入前 Overleaf 快照创建失败或未获协议确认，已中止推送（零云端写入）：{exc}"
+                    ) from exc
+                snap = {"ok": False, "message": f"未确认历史快照（已按显式选项跳过）：{exc}"}
             if track_changes:
                 use_crlf = patched["useCrlf"]
                 for op in patched["applied"]:
@@ -350,7 +432,8 @@ class OverleafBackend(LatexBackend):
         project_ref: str | None = None,
     ) -> dict[str, Any]:
         msg = self.call_tool("create_version", {"comment": comment}, timeout=30)
-        return {"ok": True, "message": msg[:200] or "已在 Overleaf 创建历史快照"}
+        confirmed = validate_snapshot_response(msg)
+        return {"ok": True, "message": confirmed[:200]}
 
     def compile_project(
         self,

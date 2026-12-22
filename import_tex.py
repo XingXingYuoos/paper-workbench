@@ -13,9 +13,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import posixpath
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from backends.overleaf import OverleafBackend
 from backends.texlite import TexLiteBackend
@@ -159,6 +160,7 @@ def parse_manuscript(
                 "section": "abstract",
                 "code": "Abstract",
                 "title": "全文摘要",
+                "texFile": tex_file,
                 "orig_zh": placeholder,
                 "rev_zh": placeholder,
                 "orig_en": abs_body,
@@ -217,6 +219,7 @@ def parse_manuscript(
                 "section": sec_id,
                 "code": f"{sec_code} · P{p_num}",
                 "title": f"{sec_title} · {short_title}",
+                "texFile": tex_file,
                 "orig_zh": placeholder,
                 "rev_zh": placeholder,
                 "orig_en": raw_block,
@@ -240,7 +243,263 @@ def parse_manuscript(
         "projectRef": project_ref,
         "projectUrl": project_url,
         "texFile": tex_file,
+        "texFiles": [tex_file],
         "texSha256": hashlib.sha256(tex.encode("utf-8")).hexdigest(),
+        "sections": sections,
+        "items": items,
+    }
+
+
+def _strip_tex_comments(tex: str) -> str:
+    return "\n".join(re.sub(r"(?<!\\)%.*$", "", ln) for ln in tex.splitlines())
+
+
+def discover_tex_inputs(tex_raw: str, current_file: str) -> list[str]:
+    """Return ordered relative paths referenced by \\input{...} or \\include{...}."""
+    cleaned = _strip_tex_comments(tex_raw)
+    cur_dir = posixpath.dirname(current_file.replace("\\", "/"))
+    found: list[str] = []
+    for m in re.finditer(r"\\(?:input|include)\s*\{([^}]+)\}", cleaned):
+        raw_ref = m.group(1).strip().replace("\\", "/")
+        if not raw_ref:
+            continue
+        if not raw_ref.lower().endswith(".tex"):
+            raw_ref += ".tex"
+        joined = posixpath.normpath(posixpath.join(cur_dir, raw_ref)) if cur_dir else posixpath.normpath(raw_ref)
+        joined = joined.lstrip("./")
+        if joined and not joined.startswith("..") and joined not in found:
+            found.append(joined)
+    return found
+
+
+def parse_manuscript_multifile(
+    entry_tex_file: str,
+    read_file_fn: Callable[[str], str],
+    *,
+    brand_name: str,
+    target_venue: str,
+    backend_hint: str = "local",
+    project_ref: str = "",
+    project_url: str = "",
+    min_chars: int = 60,
+    recursive: bool = True,
+) -> dict[str, Any]:
+    """Parse an entry .tex file and optionally expand \\input/\\include sub-files."""
+    entry_norm = entry_tex_file.replace("\\", "/").lstrip("./") or "main.tex"
+    visited: set[str] = set()
+    ordered_files: list[tuple[str, str]] = []
+
+    def walk(rel_path: str) -> None:
+        if rel_path in visited:
+            return
+        visited.add(rel_path)
+        try:
+            raw = read_file_fn(rel_path)
+        except Exception:
+            if rel_path == entry_norm:
+                raise
+            return
+        norm = raw.replace("\r\n", "\n")
+        ordered_files.append((rel_path, norm))
+        if recursive:
+            for sub in discover_tex_inputs(norm, rel_path):
+                walk(sub)
+
+    walk(entry_norm)
+    if not ordered_files:
+        raise ValueError(f"无法读取 LaTeX 文件: {entry_norm}")
+
+    entry_text = ordered_files[0][1]
+    paper_title = extract_title(entry_text)
+    if paper_title == "Untitled LaTeX Manuscript":
+        for _, txt in ordered_files[1:]:
+            t = extract_title(txt)
+            if t != "Untitled LaTeX Manuscript":
+                paper_title = t
+                break
+
+    sections: list[dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    sec_counter = 0
+    abs_found = False
+
+    def unique_id(base: str) -> str:
+        cid = base
+        k = 2
+        while cid in used_ids:
+            cid = f"{base}-{k}"
+            k += 1
+        used_ids.add(cid)
+        return cid
+
+    for rel_path, tex in ordered_files:
+        def line_of(char_idx: int, src: str = tex) -> int:
+            return src.count("\n", 0, char_idx) + 1
+
+        if not abs_found:
+            m_abs = re.search(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", tex, re.S)
+            if m_abs:
+                abs_body = m_abs.group(1).strip()
+                if abs_body:
+                    abs_found = True
+                    sections.insert(0, {
+                        "id": "abstract",
+                        "code": "ABS",
+                        "title": "Abstract",
+                        "title_zh": "摘要",
+                        "order": 0,
+                    })
+                    l1 = line_of(m_abs.start(1))
+                    l2 = line_of(m_abs.end(1))
+                    placeholder = "（尚未填写中文译文，可点击「校对原稿译文」补充，或通过 MCP 交由 AI 同步中文译文）"
+                    items.insert(0, {
+                        "id": unique_id("abs-main"),
+                        "section": "abstract",
+                        "code": "Abstract",
+                        "title": "全文摘要",
+                        "texFile": rel_path,
+                        "orig_zh": placeholder,
+                        "rev_zh": placeholder,
+                        "orig_en": abs_body,
+                        "rev_en": abs_body,
+                        "hasProposal": False,
+                        "changes": [],
+                        "evidenceNote": "",
+                        "lineRange": f"L{l1}–L{l2}",
+                        "origSha": sha12(abs_body),
+                    })
+
+        body_end_m = re.search(r"\\end\{document\}", tex)
+        body_end = body_end_m.start() if body_end_m else len(tex)
+        sec_matches = list(re.finditer(r"\\section\*?\{([^}]+)\}", tex[:body_end]))
+
+        if not sec_matches and (len(ordered_files) == 1 or rel_path != entry_norm):
+            # Sub-file (or standalone chapter file) without top-level \section{...}: treat file as a section
+            chunk = tex[:body_end]
+            doc_m = re.search(r"\\begin\{document\}", chunk)
+            if doc_m:
+                chunk = chunk[doc_m.end():]
+            bib_m = re.search(r"\\bibliography(?:style)?\{", chunk)
+            if bib_m:
+                chunk = chunk[: bib_m.start()]
+            blocks = split_blocks_with_lines(chunk, 1)
+            meaningful = [b for b in blocks if is_meaningful_block(b[0], min_chars=min_chars) and tex.count(b[0]) == 1]
+            if meaningful:
+                sec_title = Path(rel_path).stem.replace("_", " ").replace("-", " ").title()
+                sec_id = slugify(sec_title, f"sec-{sec_counter + 1}")
+                sec_code = ROMAN[sec_counter] if sec_counter < len(ROMAN) else str(sec_counter + 1)
+                sec_counter += 1
+                sections.append({
+                    "id": sec_id,
+                    "code": sec_code,
+                    "title": sec_title,
+                    "title_zh": sec_title,
+                    "order": len(sections),
+                })
+                for p_num, (raw_block, l1, l2) in enumerate(meaningful, start=1):
+                    short_title = f"第 {p_num} 段"
+                    sub_m = re.match(r"\\subsection\*?\{([^}]+)\}", raw_block.strip())
+                    if sub_m:
+                        short_title = strip_tex_braces(sub_m.group(1))
+                    elif "\\begin{figure" in raw_block:
+                        short_title = f"图环境 · 块 {p_num}"
+                    elif "\\begin{table" in raw_block:
+                        short_title = f"表环境 · 块 {p_num}"
+                    placeholder = "（尚未填写中文译文，可点击「校对原稿译文」补充，或通过 MCP 交由 AI 同步中文译文）"
+                    items.append({
+                        "id": unique_id(f"{sec_id}-p{p_num}"),
+                        "section": sec_id,
+                        "code": f"{sec_code} · P{p_num}",
+                        "title": f"{sec_title} · {short_title}",
+                        "texFile": rel_path,
+                        "orig_zh": placeholder,
+                        "rev_zh": placeholder,
+                        "orig_en": raw_block,
+                        "rev_en": raw_block,
+                        "hasProposal": False,
+                        "changes": [],
+                        "evidenceNote": "",
+                        "lineRange": f"L{l1}–L{l2}",
+                        "origSha": sha12(raw_block),
+                    })
+            continue
+
+        for idx, sm in enumerate(sec_matches):
+            sec_title = strip_tex_braces(sm.group(1))
+            sec_id = slugify(sec_title, f"sec-{sec_counter + 1}")
+            if any(s["id"] == sec_id for s in sections):
+                sec_id = f"{sec_id}-{sec_counter + 1}"
+            sec_code = ROMAN[sec_counter] if sec_counter < len(ROMAN) else str(sec_counter + 1)
+            sec_counter += 1
+            sections.append({
+                "id": sec_id,
+                "code": sec_code,
+                "title": sec_title,
+                "title_zh": sec_title,
+                "order": len(sections),
+            })
+
+            chunk_start = sm.end()
+            chunk_end = sec_matches[idx + 1].start() if idx + 1 < len(sec_matches) else body_end
+            chunk = tex[chunk_start:chunk_end]
+            bib_m = re.search(r"\\bibliography(?:style)?\{", chunk)
+            if bib_m:
+                chunk = chunk[: bib_m.start()]
+
+            blocks = split_blocks_with_lines(chunk, line_of(chunk_start))
+            p_num = 0
+            for raw_block, l1, l2 in blocks:
+                if not is_meaningful_block(raw_block, min_chars=min_chars):
+                    continue
+                if tex.count(raw_block) != 1:
+                    continue
+                p_num += 1
+                short_title = f"第 {p_num} 段"
+                sub_m = re.match(r"\\subsection\*?\{([^}]+)\}", raw_block.strip())
+                if sub_m:
+                    short_title = strip_tex_braces(sub_m.group(1))
+                elif "\\begin{figure" in raw_block:
+                    short_title = f"图环境 · 块 {p_num}"
+                elif "\\begin{table" in raw_block:
+                    short_title = f"表环境 · 块 {p_num}"
+
+                placeholder = "（尚未填写中文译文，可点击「校对原稿译文」补充，或通过 MCP 交由 AI 同步中文译文）"
+                items.append({
+                    "id": unique_id(f"{sec_id}-p{p_num}"),
+                    "section": sec_id,
+                    "code": f"{sec_code} · P{p_num}",
+                    "title": f"{sec_title} · {short_title}",
+                    "texFile": rel_path,
+                    "orig_zh": placeholder,
+                    "rev_zh": placeholder,
+                    "orig_en": raw_block,
+                    "rev_en": raw_block,
+                    "hasProposal": False,
+                    "changes": [],
+                    "evidenceNote": "",
+                    "lineRange": f"L{l1}–L{l2}",
+                    "origSha": sha12(raw_block),
+                })
+
+    for idx_s, s in enumerate(sections):
+        s["order"] = idx_s
+
+    brand_mark = re.sub(r"[^A-Za-z0-9]", "", brand_name)[:2].upper() or "PW"
+    all_files = [f for f, _ in ordered_files]
+    return {
+        "schema": "paper-revision-manuscript-v1",
+        "brandName": brand_name,
+        "brandMark": brand_mark,
+        "projectTitle": f"{brand_name} · Paper Workbench",
+        "paperTitle": paper_title,
+        "targetVenue": target_venue,
+        "backend": backend_hint,
+        "projectRef": project_ref,
+        "projectUrl": project_url,
+        "texFile": entry_norm,
+        "texFiles": all_files,
+        "texSha256": hashlib.sha256(entry_text.encode("utf-8")).hexdigest(),
         "sections": sections,
         "items": items,
     }

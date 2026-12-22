@@ -1,5 +1,6 @@
 # Local runtime data, drafts, snapshots, custom skills, and usage issues
 data/
+workspaces/
 custom_skills/
 *.log
 
@@ -11,6 +12,17 @@ custom_skills/
 .overleaf.env
 cookies.txt
 *.cookies
+
+# Build & distribution artifacts
+_build/
+dist/
+exports/
+desktop-win/app.ico
+tauri/node_modules/
+tauri/src-tauri/target/
+*.exe
+*.dll
+*.lnk
 
 # Python artifacts
 __pycache__/

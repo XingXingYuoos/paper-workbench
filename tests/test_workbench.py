@@ -36,6 +36,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from backends.base import LatexBackendError
 from backends.local_tex import LocalTexBackend
+from backends.overleaf import OverleafBackend
 from backends.texlite import TexLiteBackend
 from import_tex import parse_manuscript
 from mcp_server import TOOLS_SCHEMA
@@ -656,6 +657,322 @@ class PaperWorkbenchIntegrationTests(unittest.TestCase):
         # Live non-destructive read-only list_projects
         projects = tl.list_projects()
         self.assertIsInstance(projects, list)
+
+    # ------------------------------------------------------------------
+    # 11. Multi-Workspace Management & Live MCP Workspace Switching
+    # ------------------------------------------------------------------
+    def test_11_multi_workspace_and_live_mcp_switch(self) -> None:
+        ws_root = self.tmp_dir / "ws-root"
+        tex_copy_dir = self.tmp_dir / "custom-paper"
+        tex_copy_dir.mkdir(parents=True)
+        src_tex = (REPO_ROOT / "examples" / "demo_workspace" / "main.tex").read_text(encoding="utf-8")
+        custom_tex = src_tex.replace(
+            "Robust Sleep Staging across Clinical Cohorts",
+            "Custom Multi-Workspace Paper Title",
+        )
+        tex_file = tex_copy_dir / "custom_main.tex"
+        tex_file.write_text(custom_tex, encoding="utf-8")
+
+        srv, _, _ = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspaces_root=ws_root,
+            preferred_backend="local",
+            include_user_home_skills=False,
+        )
+        port = srv.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            code, ws_list, _ = http_json(f"{base}/api/workspaces")
+            self.assertEqual(code, 200)
+            self.assertFalse(ws_list["singleMode"])
+            self.assertEqual(len(ws_list["items"]), 1)
+            demo_id = ws_list["activeId"]
+
+            # Create a second workspace importing custom_main.tex
+            code, created, _ = http_json(
+                f"{base}/api/workspaces/create",
+                method="POST",
+                body={
+                    "name": "Custom Paper",
+                    "venue": "ICML 2027",
+                    "texPath": str(tex_file),
+                },
+            )
+            self.assertEqual(code, 200, created)
+            self.assertEqual(created["manuscript"]["brandName"], "Custom Paper")
+            self.assertEqual(created["manuscript"]["texFile"], "custom_main.tex")
+            custom_id = created["workspaces"]["activeId"]
+            self.assertNotEqual(custom_id, demo_id)
+
+            # Verify MCP dynamically sees the newly switched active workspace
+            code, mcp_res, _ = http_json(
+                f"{base}/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "revision_get_item", "arguments": {"item_id": "abs-main"}},
+                },
+            )
+            self.assertEqual(code, 200)
+            self.assertFalse(mcp_res["result"].get("isError"), mcp_res)
+            mcp_payload = json.loads(mcp_res["result"]["content"][0]["text"])
+            self.assertIn("orig_en", mcp_payload)
+
+            code, mcp_list, _ = http_json(
+                f"{base}/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "revision_list_items", "arguments": {}},
+                },
+            )
+            self.assertEqual(code, 200)
+            self.assertFalse(mcp_list["result"].get("isError"), mcp_list)
+            list_payload = json.loads(mcp_list["result"]["content"][0]["text"])
+            self.assertIsInstance(list_payload, list)
+            self.assertEqual(len(list_payload), len(created["manuscript"]["items"]))
+
+            # Rename second workspace
+            code, renamed, _ = http_json(
+                f"{base}/api/workspaces/rename",
+                method="POST",
+                body={"id": custom_id, "name": "Renamed Paper", "venue": "NeurIPS 2027"},
+            )
+            self.assertEqual(code, 200)
+            matched = [x for x in renamed["workspaces"]["items"] if x["id"] == custom_id][0]
+            self.assertEqual(matched["name"], "Renamed Paper")
+
+            # Switch back to demo workspace and delete second workspace
+            code, switched, _ = http_json(
+                f"{base}/api/workspaces/switch",
+                method="POST",
+                body={"id": demo_id},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(switched["workspaces"]["activeId"], demo_id)
+
+            code, deleted, _ = http_json(
+                f"{base}/api/workspaces/delete",
+                method="POST",
+                body={"id": custom_id, "removeFiles": True},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(len(deleted["workspaces"]["items"]), 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=5)
+
+    # ------------------------------------------------------------------
+    # 12. Security: Host Allowlist (DNS Rebinding) & Browser CSRF Guards
+    # ------------------------------------------------------------------
+    def test_12_host_allowlist_and_csrf_guards(self) -> None:
+        # Bad Host header -> 403
+        code, body, _ = http_json(
+            f"{self.base_url}/api/health",
+            headers={"Host": "evil.attacker.com:18092"},
+        )
+        self.assertEqual(code, 403, body)
+
+        # Cross-origin POST -> 403
+        code, body, _ = http_json(
+            f"{self.base_url}/api/issues",
+            method="POST",
+            body={"title": "csrf probe"},
+            headers={"Origin": "https://evil.example"},
+        )
+        self.assertEqual(code, 403, body)
+
+        # Non-JSON Content-Type on write -> 415
+        req = urllib.request.Request(
+            f"{self.base_url}/api/issues",
+            data=b'{"title":"plain"}',
+            headers={"Content-Type": "text/plain"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, 415)
+
+    # ------------------------------------------------------------------
+    # 13. Strict Overleaf Snapshot Abort Guard (Fail-Closed)
+    # ------------------------------------------------------------------
+    def test_13_overleaf_strict_snapshot_guard(self) -> None:
+        ob = OverleafBackend(mcp_url="http://127.0.0.1:1/project/proj-1/mcp", token="tok-1")
+        calls: list[str] = []
+        sample_tex = "\\begin{abstract}\nOriginal abstract text here.\n\\end{abstract}\n"
+
+        def fake_call_tool(name: str, args: dict[str, Any], timeout: int = 60) -> str:
+            calls.append(name)
+            if name == "read_file":
+                return sample_tex
+            if name == "create_version":
+                return ""  # Empty/unconfirmed response MUST fail closed
+            return "ok"
+
+        ob.call_tool = fake_call_tool  # type: ignore[method-assign]
+        patches = [{
+            "id": "abs-main",
+            "code": "Abstract",
+            "title": "摘要",
+            "label": "Abstract",
+            "orig": "Original abstract text here.",
+            "pushed": "",
+            "target": "Revised abstract text here.",
+        }]
+
+        with self.assertRaises(LatexBackendError):
+            ob.patch_file("main.tex", patches, allow_skip_snapshot=False)
+        self.assertNotIn("write_file", calls)
+        self.assertNotIn("edit_file", calls)
+
+        res = ob.patch_file("main.tex", patches, allow_skip_snapshot=True)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["snapshot"]["ok"])
+        self.assertIn("write_file", calls)
+
+    # ------------------------------------------------------------------
+    # 14. Multi-File LaTeX (\input) Import/Push & Backend Credential Config
+    # ------------------------------------------------------------------
+    def test_14_multifile_tex_and_backend_configure(self) -> None:
+        ws_root = self.tmp_dir / "ws-multi"
+        paper_dir = self.tmp_dir / "paper-src"
+        (paper_dir / "sections").mkdir(parents=True)
+        (paper_dir / "main.tex").write_text(
+            "\\documentclass{article}\n"
+            "\\title{Multi-File Test Paper}\n"
+            "\\begin{document}\n"
+            "\\begin{abstract}\n"
+            "Main abstract paragraph with sufficient length to be parsed cleanly by import_tex.\n"
+            "\\end{abstract}\n"
+            "\\input{sections/intro}\n"
+            "\\end{document}\n",
+            encoding="utf-8",
+        )
+        (paper_dir / "sections" / "intro.tex").write_text(
+            "\\section{Introduction}\n"
+            "This introductory paragraph lives in sections/intro.tex and must be patched there cleanly.\n",
+            encoding="utf-8",
+        )
+
+        srv, _, _ = create_server(
+            host="127.0.0.1",
+            port=0,
+            workspaces_root=ws_root,
+            preferred_backend="local",
+            include_user_home_skills=False,
+        )
+        port = srv.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            code, created, _ = http_json(
+                f"{base}/api/workspaces/create",
+                method="POST",
+                body={
+                    "name": "MultiFilePaper",
+                    "venue": "ICLR 2027",
+                    "texPath": str(paper_dir / "main.tex"),
+                    "recursive": True,
+                },
+            )
+            self.assertEqual(code, 200, created)
+            self.assertEqual(created["manuscript"]["texFiles"], ["main.tex", "sections/intro.tex"])
+            intro_item = [x for x in created["manuscript"]["items"] if x.get("texFile") == "sections/intro.tex"][0]
+
+            # Edit intro item & push back to sections/intro.tex
+            code, _, _ = http_json(
+                f"{base}/api/revision/state",
+                method="POST",
+                body={
+                    "items": {
+                        intro_item["id"]: {
+                            "status": "approved",
+                            "rev_en": "Revised introductory paragraph saved directly into sections/intro.tex.",
+                        }
+                    }
+                },
+            )
+            self.assertEqual(code, 200)
+
+            code, pushed, _ = http_json(
+                f"{base}/api/latex/push",
+                method="POST",
+                body={"itemIds": [intro_item["id"]], "compile": False},
+            )
+            self.assertEqual(code, 200, pushed)
+            self.assertEqual(pushed["appliedCount"], 1)
+            intro_disk = (paper_dir / "sections" / "intro.tex").read_text(encoding="utf-8")
+            self.assertIn("Revised introductory paragraph saved directly into sections/intro.tex.", intro_disk)
+
+            # Verify /api/latex/files enumerates all .tex files
+            code, files_res, _ = http_json(f"{base}/api/latex/files?backend=local")
+            self.assertEqual(code, 200)
+            self.assertIn("sections/intro.tex", [p.replace("\\", "/") for p in files_res["texFiles"]])
+
+            # Verify /api/latex/configure writes Overleaf env safely without leaking token
+            # Using local fake MCP server to confirm configure_backend verifies & keeps token secret
+            mcp_state = {"calls": []}
+            class FakeOverleafHandler(BaseHTTPRequestHandler):
+                def log_message(self, fmt: str, *args: Any) -> None:
+                    return
+                def do_POST(self) -> None:
+                    cl = int(self.headers.get("Content-Length", "0"))
+                    msg = json.loads(self.rfile.read(cl).decode("utf-8"))
+                    method = msg.get("method")
+                    mcp_state["calls"].append(method)
+                    if method == "initialize":
+                        res = {"protocolVersion": "2025-03-26", "capabilities": {}, "serverInfo": {"name": "fake-ol", "version": "1.0"}}
+                    elif method == "notifications/initialized":
+                        self.send_response(202)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    elif method == "tools/call":
+                        res = {"content": [{"type": "text", "text": json.dumps(["main.tex", "sections/intro.tex"])}], "isError": False}
+                    else:
+                        res = {}
+                    raw = json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "result": res}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+            ol_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeOverleafHandler)
+            ol_port = ol_srv.server_address[1]
+            ot = threading.Thread(target=ol_srv.serve_forever, daemon=True)
+            ot.start()
+            try:
+                code, cfg_res, _ = http_json(
+                    f"{base}/api/latex/configure",
+                    method="POST",
+                    body={
+                        "backend": "overleaf",
+                        "mcpUrl": f"http://127.0.0.1:{ol_port}/project/abc123/mcp",
+                        "token": "super-secret-ol-token-xyz",
+                    },
+                )
+                self.assertEqual(code, 200, cfg_res)
+                self.assertTrue(cfg_res["ok"])
+                self.assertIn("sections/intro.tex", cfg_res["files"])
+                self.assertNotIn("super-secret-ol-token-xyz", json.dumps(cfg_res))
+            finally:
+                ol_srv.shutdown()
+                ol_srv.server_close()
+                ot.join(timeout=5)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=5)
 
 
 if __name__ == "__main__":

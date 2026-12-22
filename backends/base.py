@@ -249,6 +249,7 @@ class LatexBackend(abc.ABC):
         track_changes: bool = False,
         version_comment: str = "",
         project_ref: str | None = None,
+        allow_skip_snapshot: bool = False,
     ) -> dict[str, Any]:
         live_text = self.read_file(path, project_ref=project_ref)
         patched = apply_unique_anchor_patches(live_text, patches)

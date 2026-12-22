@@ -71,11 +71,13 @@ class WorkbenchStore:
         preferred_backend: str | None = None,
         include_user_home_skills: bool = True,
         extra_skill_dirs: list[Path] | None = None,
+        global_env_dir: Path | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self.repo_root = (repo_root or Path(__file__).resolve().parent).resolve()
         self.demo_dir = self.repo_root / "examples" / "demo_workspace"
         self.data_dir = data_dir.resolve()
+        self.global_env_dir = global_env_dir.resolve() if global_env_dir else None
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
         # Workspace file paths (all inside data_dir so git stays 100% clean)
@@ -104,6 +106,7 @@ class WorkbenchStore:
             env_file=env_file,
             preferred_backend=preferred_backend,
             saved_config=self.config,
+            global_env_dir=self.global_env_dir,
         )
         self.skills = SkillsRegistry(
             repo_root=self.repo_root,
@@ -477,6 +480,165 @@ class WorkbenchStore:
                     })
             return out
 
+    def import_from_tex_file(
+        self,
+        tex_path: Path,
+        *,
+        brand: str = "",
+        venue: str = "",
+        granularity: str = "section",
+        bind_local: bool = True,
+        recursive: bool = True,
+    ) -> dict[str, Any]:
+        """Parse a local .tex file (plus \\input sub-files when recursive=True) and bind LocalTexBackend."""
+        from import_tex import parse_manuscript_multifile
+
+        src = Path(tex_path).expanduser().resolve()
+        if not src.is_file():
+            raise ValueError(f"找不到 LaTeX 文件: {src}")
+        base_dir = src.parent
+
+        def read_local_rel(rel_path: str) -> str:
+            target = (base_dir / rel_path).resolve()
+            if target != base_dir and base_dir not in target.parents:
+                raise ValueError(f"非法相对引用路径: {rel_path}")
+            return target.read_text(encoding="utf-8")
+
+        raw_tex = src.read_text(encoding="utf-8")
+        ms = parse_manuscript_multifile(
+            src.name,
+            read_local_rel,
+            brand_name=brand or base_dir.name or "MyPaper",
+            target_venue=venue or "LaTeX Manuscript",
+            backend_hint="local" if bind_local else "texlite",
+            project_ref=str(base_dir) if bind_local else "",
+            recursive=recursive,
+        )
+        return self._apply_imported_manuscript(
+            ms,
+            raw_entry_tex=raw_tex,
+            backend_name="local" if bind_local else None,
+            project_ref=str(src) if bind_local else None,
+            local_dir=base_dir,
+            local_file=src.name,
+        )
+
+    def import_from_backend(
+        self,
+        backend_name: str,
+        *,
+        project_ref: str | None = None,
+        tex_file: str = "main.tex",
+        brand: str = "",
+        venue: str = "",
+        recursive: bool = True,
+        preserve_edits: bool = False,
+    ) -> dict[str, Any]:
+        """Import a manuscript directly from TexLite, Overleaf, or Local TeX backend."""
+        from import_tex import parse_manuscript_multifile
+
+        res = self.backends.switch(backend_name, project_ref=project_ref)
+        backend = self.backends.active
+        st_info = backend.get_status()
+        target_tex = (tex_file or st_info.get("mainFile") or "main.tex").strip() or "main.tex"
+        proj_id = st_info.get("activeProjectId") or (project_ref or "")
+        proj_name = st_info.get("activeProjectName") or ""
+        proj_url = st_info.get("projectUrl") or ""
+
+        files_cache: dict[str, str] = {}
+
+        def read_remote(rel_path: str) -> str:
+            txt = backend.read_file(rel_path, project_ref=project_ref or proj_id or None)
+            files_cache[rel_path] = txt
+            return txt
+
+        ms = parse_manuscript_multifile(
+            target_tex,
+            read_remote,
+            brand_name=brand or proj_name or "MyPaper",
+            target_venue=venue or "LaTeX Manuscript",
+            backend_hint=backend.backend_type,
+            project_ref=str(proj_id),
+            project_url=str(proj_url),
+            recursive=recursive,
+        )
+        raw_entry = files_cache.get(target_tex, "")
+        return self._apply_imported_manuscript(
+            ms,
+            raw_entry_tex=raw_entry,
+            backend_name=backend.backend_type,
+            project_ref=str(proj_id),
+            selected_project=res.get("selectedProject"),
+            preserve_edits=preserve_edits,
+            files_cache=files_cache,
+        )
+
+    def _apply_imported_manuscript(
+        self,
+        ms: dict[str, Any],
+        *,
+        raw_entry_tex: str,
+        backend_name: str | None = None,
+        project_ref: str | None = None,
+        selected_project: dict[str, Any] | None = None,
+        local_dir: Path | None = None,
+        local_file: str | None = None,
+        preserve_edits: bool = False,
+        files_cache: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            old_by_sha: dict[str, dict[str, Any]] = {}
+            if preserve_edits:
+                old_states = self.rev_state.get("items", {})
+                for old_it in self.manuscript.get("items", []):
+                    sha = old_it.get("origSha")
+                    if sha:
+                        old_by_sha[sha] = old_states.get(old_it["id"], {})
+
+            atomic_write_json(self.manuscript_path, ms)
+            self.manuscript = ms
+            new_items_state: dict[str, Any] = {}
+            for it in ms.get("items", []):
+                base_st = self._default_rev_item_state(it)
+                if preserve_edits and it.get("origSha") in old_by_sha:
+                    prev = old_by_sha[it["origSha"]]
+                    for k in ("status", "orig_zh", "rev_zh", "rev_en", "ownerNote", "zhNeedsEnSync", "pushedEn", "pushedAt"):
+                        if prev.get(k) not in (None, ""):
+                            base_st[k] = prev[k]
+                new_items_state[it["id"]] = base_st
+
+            self.rev_state = {
+                "schema": "paper-revision-state-v1",
+                "updatedAt": utc_now(),
+                "lastSyncedAt": utc_now(),
+                "lastCompile": None,
+                "items": new_items_state,
+            }
+            if raw_entry_tex:
+                self.live_tex_path.write_text(raw_entry_tex, encoding="utf-8")
+
+            norm_map = {k: v.replace("\r\n", "\n") for k, v in (files_cache or {}).items()}
+            if raw_entry_tex:
+                norm_map.setdefault(ms.get("texFile", "main.tex"), raw_entry_tex.replace("\r\n", "\n"))
+            self.rev_state["anchorStatus"] = self._compute_anchor_status_locked(
+                raw_entry_tex.replace("\r\n", "\n"),
+                live_by_file=norm_map if norm_map else None,
+            )
+            self._save_rev_state_locked()
+
+            if backend_name == "local" and local_dir is not None:
+                self.config["activeBackend"] = "local"
+                self.config["localTexDir"] = str(local_dir)
+                self.config["localTexFile"] = local_file or "main.tex"
+                self._save_config_locked()
+                self.backends.switch("local", project_ref=project_ref or str(local_dir))
+            elif backend_name:
+                self.config["activeBackend"] = backend_name
+                if backend_name == "texlite":
+                    self.config["texliteProject"] = (selected_project or {}).get("id") or project_ref or ""
+                self._save_config_locked()
+            return self.get_bootstrap()
+
     def import_revision_backup(self, backup: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(backup, dict):
             raise ValueError("无效的备份文件格式。")
@@ -488,20 +650,30 @@ class WorkbenchStore:
     # ------------------------------------------------------------------
     # LaTeX Backend Sync / Push / Compile / Comments
     # ------------------------------------------------------------------
-    def _compute_anchor_status_locked(self, live_tex_norm: str) -> dict[str, str]:
+    def _compute_anchor_status_locked(
+        self,
+        live_tex_norm: str,
+        *,
+        live_by_file: dict[str, str] | None = None,
+    ) -> dict[str, str]:
         out: dict[str, str] = {}
         cur_items = self.rev_state.get("items", {})
+        default_tf = self.manuscript.get("texFile", "main.tex")
         for it in self.manuscript.get("items", []):
             iid = it["id"]
             rec = cur_items.get(iid, {})
             orig = it["orig_en"].replace("\r\n", "\n")
             rev = (rec.get("rev_en") or it["rev_en"]).replace("\r\n", "\n")
             pushed = (rec.get("pushedEn") or "").replace("\r\n", "\n")
-            if rev != orig and live_tex_norm.count(rev) == 1:
+            tf = it.get("texFile") or default_tf
+            haystack = (live_by_file.get(tf) if live_by_file else None)
+            if haystack is None:
+                haystack = live_tex_norm
+            if rev != orig and haystack.count(rev) == 1:
                 out[iid] = "already_applied"
-            elif pushed and live_tex_norm.count(pushed) == 1:
+            elif pushed and haystack.count(pushed) == 1:
                 out[iid] = "ready_repush"
-            elif orig and live_tex_norm.count(orig) == 1:
+            elif orig and haystack.count(orig) == 1:
                 out[iid] = "ready"
             else:
                 out[iid] = "drifted"
@@ -523,22 +695,36 @@ class WorkbenchStore:
 
     def sync_from_latex(self, *, tex_file: str | None = None, project_ref: str | None = None) -> dict[str, Any]:
         backend = self.backends.active
-        target_file = tex_file or self.manuscript.get("texFile", "main.tex")
-        live_tex = backend.read_file(target_file, project_ref=project_ref)
-        live_norm = live_tex.replace("\r\n", "\n")
+        default_file = tex_file or self.manuscript.get("texFile", "main.tex")
+        target_files = [default_file]
+        for it in self.manuscript.get("items", []):
+            tf = it.get("texFile") or default_file
+            if tf not in target_files:
+                target_files.append(tf)
+
+        live_by_file: dict[str, str] = {}
+        live_norm_by_file: dict[str, str] = {}
+        for tf in target_files:
+            content = backend.read_file(tf, project_ref=project_ref)
+            live_by_file[tf] = content
+            live_norm_by_file[tf] = content.replace("\r\n", "\n")
+
+        live_tex = live_by_file[default_file]
+        live_norm = live_norm_by_file[default_file]
         with self._lock:
             self.live_tex_path.write_text(live_tex, encoding="utf-8")
-            anchor_status = self._compute_anchor_status_locked(live_norm)
+            anchor_status = self._compute_anchor_status_locked(live_norm, live_by_file=live_norm_by_file)
             self.rev_state["lastSyncedAt"] = utc_now()
             self.rev_state["anchorStatus"] = anchor_status
             self._save_rev_state_locked()
             return {
                 "ok": True,
                 "backend": backend.backend_type,
-                "texFile": target_file,
+                "texFile": default_file,
+                "texFiles": target_files,
                 "lastSyncedAt": self.rev_state["lastSyncedAt"],
-                "charCount": len(live_tex),
-                "lineCount": live_norm.count("\n") + 1,
+                "charCount": sum(len(v) for v in live_by_file.values()),
+                "lineCount": sum(v.count("\n") + 1 for v in live_norm_by_file.values()),
                 "anchorStatus": anchor_status,
                 "latex": self.backends.get_summary(self.latest_pdf_path),
             }
@@ -571,14 +757,16 @@ class WorkbenchStore:
         do_compile: bool = True,
         engine: str | None = None,
         project_ref: str | None = None,
+        allow_skip_snapshot: bool = False,
     ) -> dict[str, Any]:
         if not item_ids:
             raise ValueError("请先勾选至少一条已确认的段落再推送。")
 
+        default_tex_file = self.manuscript.get("texFile", "main.tex")
         with self._lock:
             items_by_id = {it["id"]: it for it in self.manuscript.get("items", [])}
             cur_items = self.rev_state.get("items", {})
-            patches: list[dict[str, Any]] = []
+            patches_by_file: dict[str, list[dict[str, Any]]] = {}
             plan: list[dict[str, Any]] = []
             for iid in item_ids:
                 it = items_by_id.get(iid)
@@ -588,28 +776,51 @@ class WorkbenchStore:
                 target_en = (rec.get("rev_en") or it["rev_en"]).replace("\r\n", "\n")
                 orig_en = it["orig_en"].replace("\r\n", "\n")
                 pushed_en = (rec.get("pushedEn") or "").replace("\r\n", "\n")
+                tf = it.get("texFile") or default_tex_file
                 entry = {
                     "id": iid,
                     "code": it["code"],
                     "title": it["title"],
                     "label": f"{it['code']}（{it['title']}）",
+                    "texFile": tf,
                     "orig": orig_en,
                     "pushed": pushed_en,
                     "target": target_en,
                 }
                 plan.append(entry)
-                patches.append(entry)
+                patches_by_file.setdefault(tf, []).append(entry)
 
-        tex_file = self.manuscript.get("texFile", "main.tex")
         snap_note = version_comment.strip() or f"Before Paper Workbench Push ({local_stamp()})"
         backend = self.backends.active
-        patch_res = backend.patch_file(
-            tex_file,
-            patches,
-            track_changes=track_changes,
-            version_comment=snap_note,
-            project_ref=project_ref,
-        )
+        all_applied: list[dict[str, Any]] = []
+        all_skipped: list[Any] = []
+        content_by_file_norm: dict[str, str] = {}
+        last_snap: dict[str, Any] = {}
+        entry_content = ""
+        for tf, tf_patches in patches_by_file.items():
+            patch_res = backend.patch_file(
+                tf,
+                tf_patches,
+                track_changes=track_changes,
+                version_comment=snap_note,
+                project_ref=project_ref,
+                allow_skip_snapshot=allow_skip_snapshot,
+            )
+            all_applied.extend(patch_res["applied"])
+            all_skipped.extend(patch_res.get("skipped", []))
+            content_by_file_norm[tf] = patch_res["contentNorm"]
+            last_snap = patch_res.get("snapshot") or last_snap
+            if tf == default_tex_file:
+                entry_content = patch_res["content"]
+
+        patch_res = {
+            "applied": all_applied,
+            "skipped": all_skipped,
+            "snapshot": last_snap,
+            "content": entry_content or next(iter(content_by_file_norm.values()), ""),
+            "contentNorm": content_by_file_norm.get(default_tex_file, next(iter(content_by_file_norm.values()), "")),
+        }
+        tex_file = default_tex_file
 
         compile_res: dict[str, Any] = {
             "ok": True,
@@ -647,7 +858,10 @@ class WorkbenchStore:
                 rec["pushedAt"] = now
                 rec["updatedAt"] = now
             self.rev_state["lastSyncedAt"] = now
-            self.rev_state["anchorStatus"] = self._compute_anchor_status_locked(patch_res["contentNorm"])
+            self.rev_state["anchorStatus"] = self._compute_anchor_status_locked(
+                patch_res["contentNorm"],
+                live_by_file=content_by_file_norm,
+            )
             self._save_rev_state_locked()
 
             hist_item = {

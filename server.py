@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Paper Workbench — Unified Academic Revision & Rebuttal Studio HTTP + MCP Server.
+"""Paper Workbench Desktop — Unified Apple Liquid Glass Revision & Rebuttal Server.
 
 Zero third-party dependencies (Python 3.10+ stdlib only).
-Serves:
-  - Unified Apple x Linear Optical Lacquer Dual-Mode Web App (Revision + Rebuttal)
-  - Pluggable LaTeX Backends (TexLite first-class, Overleaf MCP, Local .tex)
+Provides:
+  - Unified Apple Liquid Glass Dual-Mode App (Three-Pane Revision Studio + Rebuttal Studio)
+  - Multi-Paper Workspace Manager (create, import .tex, switch, rename, remove)
+  - Pluggable LaTeX Backends (TexLite first-class, Overleaf MCP w/ strict snapshot guard, Local .tex)
   - Built-in Skills Registry & Prompt Composer
+  - Strict Host header allowlist (DNS rebinding guard) + CSRF checks
   - Standard MCP Streamable HTTP JSON-RPC 2.0 endpoint at `/mcp`
-  - Built-in Usage Issues Log for continuous workflow refinement
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import json
 import mimetypes
 import os
 import re
+import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,16 +26,118 @@ from urllib.parse import parse_qs, urlparse
 
 from backends import LatexBackendError
 from mcp_server import SUPPORTED_PROTOCOL_VERSIONS, WorkbenchMCPServer
-from workbench_store import WorkbenchStore, local_stamp, utc_now
+from workbench_store import local_stamp, utc_now
+from workspace_manager import WorkspaceManager
 
 ROOT = Path(__file__).resolve().parent
 STATIC_DIR = ROOT / "static"
 FONTS_DIR = ROOT / "fonts"
 MAX_BODY_BYTES = 12 * 1024 * 1024
 JOB_ID_RE = re.compile(r"^[a-f0-9]{32}$")
+DEFAULT_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+APP_VERSION = "2.1.0"
 
 
-def make_handler(store: WorkbenchStore, mcp: WorkbenchMCPServer):
+def default_desktop_workspaces_root() -> Path:
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(base) / "PaperWorkbench"
+    xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(xdg) / "PaperWorkbench"
+
+
+def parse_host_header(raw_host: str) -> tuple[str, int | None] | None:
+    """Parse and validate an HTTP Host header into (normalized_hostname, optional_port)."""
+    s = (raw_host or "").strip()
+    if not s or any(ch in s for ch in (" ", "\t", "\r", "\n", "/", "\\", "@", "?", "#")):
+        return None
+    if s.startswith("["):
+        m = re.fullmatch(r"(\[[0-9a-fA-F:]+\])(?::(\d{1,5}))?", s)
+        if not m:
+            return None
+        hostname = m.group(1).lower()
+        port_s = m.group(2)
+    else:
+        m = re.fullmatch(r"([A-Za-z0-9.-]+)(?::(\d{1,5}))?", s)
+        if not m:
+            return None
+        hostname = m.group(1).lower().rstrip(".")
+        if not hostname or ".." in hostname:
+            return None
+        port_s = m.group(2)
+    port: int | None = None
+    if port_s is not None:
+        port = int(port_s)
+        if port < 1 or port > 65535:
+            return None
+    return hostname, port
+
+
+def build_allowed_hosts(bind_host: str, explicit_hosts: str = "") -> tuple[set[str], set[tuple[str, int]]]:
+    """Build strict Host allowlists: (any_port_hostnames, exact_host_port_pairs)."""
+    any_port: set[str] = set(DEFAULT_LOOPBACK_HOSTS)
+    exact_pairs: set[tuple[str, int]] = set()
+
+    bh = (bind_host or "").strip().lower()
+    if bh and bh not in ("0.0.0.0", "::", "[::]", ""):
+        norm_bh = f"[{bh}]" if (":" in bh and not bh.startswith("[")) else bh
+        parsed = parse_host_header(norm_bh)
+        if parsed:
+            any_port.add(parsed[0])
+
+    for raw_item in (explicit_hosts or "").split(","):
+        item = raw_item.strip()
+        if not item:
+            continue
+        if "*" in item:
+            continue
+        parsed = parse_host_header(item)
+        if not parsed:
+            continue
+        hname, hport = parsed
+        if hport is None:
+            any_port.add(hname)
+        else:
+            exact_pairs.add((hname, hport))
+    return any_port, exact_pairs
+
+
+def is_host_allowed(raw_host: str, any_port: set[str], exact_pairs: set[tuple[str, int]]) -> bool:
+    parsed = parse_host_header(raw_host)
+    if parsed is None:
+        return False
+    hname, hport = parsed
+    if hname in any_port:
+        return True
+    if hport is not None and (hname, hport) in exact_pairs:
+        return True
+    return False
+
+
+def _origin_matches_host(origin_or_ref: str, host_header: str) -> bool:
+    parsed_o = urlparse(origin_or_ref)
+    o_host = parsed_o.hostname
+    if not o_host:
+        return False
+    o_port = parsed_o.port or (443 if parsed_o.scheme == "https" else 80 if parsed_o.scheme == "http" else None)
+    parsed_h = parse_host_header(host_header)
+    if parsed_h is None:
+        return False
+    h_name, h_port = parsed_h
+    h_name_clean = h_name.strip("[]")
+    if o_host.lower().strip("[]") != h_name_clean:
+        return False
+    if h_port is not None and o_port is not None and o_port != h_port:
+        return False
+    return True
+
+
+def make_handler(
+    manager: WorkspaceManager,
+    mcp: WorkbenchMCPServer,
+    allowed_any_port: set[str],
+    allowed_exact_pairs: set[tuple[str, int]],
+):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -42,11 +146,48 @@ def make_handler(store: WorkbenchStore, mcp: WorkbenchMCPServer):
                 return
             print(f"[{local_stamp()}] {self.address_string()} {fmt % args}", flush=True)
 
+        def _validate_host(self) -> bool:
+            raw_host = self.headers.get("Host") or ""
+            if is_host_allowed(raw_host, allowed_any_port, allowed_exact_pairs):
+                return True
+            raw = json.dumps({"ok": False, "error": "forbidden_host"}, ensure_ascii=False).encode("utf-8")
+            self.send_response(HTTPStatus.FORBIDDEN)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            if self.command != "HEAD":
+                try:
+                    self.wfile.write(raw)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            return False
+
+        def _validate_csrf_for_browser_write(self) -> tuple[bool, int, str]:
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype != "application/json":
+                return False, HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "写接口仅接受 application/json 请求。"
+            sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if sfs in ("cross-site",):
+                return False, HTTPStatus.FORBIDDEN, "禁止跨站写请求（Sec-Fetch-Site）。"
+            raw_host = self.headers.get("Host") or ""
+            origin = (self.headers.get("Origin") or "").strip()
+            if origin:
+                if origin == "null" or not _origin_matches_host(origin, raw_host):
+                    return False, HTTPStatus.FORBIDDEN, "禁止跨源或跨端口写请求（Origin）。"
+            referer = (self.headers.get("Referer") or "").strip()
+            if not origin and referer:
+                if not _origin_matches_host(referer, raw_host):
+                    return False, HTTPStatus.FORBIDDEN, "禁止跨源写请求（Referer）。"
+            return True, HTTPStatus.OK, ""
+
         def _send_json(
             self,
             payload: Any,
             status: int = HTTPStatus.OK,
             extra_headers: dict[str, str] | None = None,
+            *,
+            cors_mcp: bool = False,
         ) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
@@ -54,8 +195,9 @@ def make_handler(store: WorkbenchStore, mcp: WorkbenchMCPServer):
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id")
+            if cors_mcp:
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id")
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
@@ -66,11 +208,18 @@ def make_handler(store: WorkbenchStore, mcp: WorkbenchMCPServer):
                 except (BrokenPipeError, ConnectionResetError):
                     pass
 
-        def _send_empty(self, status: int = HTTPStatus.NO_CONTENT, extra_headers: dict[str, str] | None = None) -> None:
+        def _send_empty(
+            self,
+            status: int = HTTPStatus.NO_CONTENT,
+            extra_headers: dict[str, str] | None = None,
+            *,
+            cors_mcp: bool = False,
+        ) -> None:
             self.send_response(status)
             self.send_header("Content-Length", "0")
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id")
+            if cors_mcp:
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id")
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
@@ -114,24 +263,32 @@ def make_handler(store: WorkbenchStore, mcp: WorkbenchMCPServer):
             return obj
 
         def do_OPTIONS(self) -> None:
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Session-Id")
-            self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            if not self._validate_host():
+                return
+            path = urlparse(self.path).path
+            if path == "/mcp":
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Session-Id")
+                self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self._send_empty(HTTPStatus.NO_CONTENT)
 
         def do_HEAD(self) -> None:
             self.do_GET()
 
         def do_DELETE(self) -> None:
+            if not self._validate_host():
+                return
             path = urlparse(self.path).path
             if path == "/mcp":
                 sid = self.headers.get("Mcp-Session-Id") or self.headers.get("mcp-session-id") or ""
                 if sid:
                     mcp.close_session(sid)
-                self._send_empty(HTTPStatus.NO_CONTENT)
+                self._send_empty(HTTPStatus.NO_CONTENT, cors_mcp=True)
                 return
             self._send_json({"ok": False, "error": "not_found"}, HTTPStatus.NOT_FOUND)
 
@@ -142,16 +299,20 @@ def make_handler(store: WorkbenchStore, mcp: WorkbenchMCPServer):
             self._handle_write()
 
         def do_GET(self) -> None:
+            if not self._validate_host():
+                return
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
+            store = manager.active_store
 
             try:
                 if path == "/api/health":
                     self._send_json({
                         "ok": True,
                         "service": "paper-workbench",
-                        "version": "1.0.0",
+                        "version": APP_VERSION,
+                        "activeWorkspaceId": manager.active_id,
                         "activeBackend": store.backends.active_name,
                         "mcpEndpoint": "/mcp",
                         "toolCount": len(mcp.get_tools_metadata()),
@@ -159,7 +320,14 @@ def make_handler(store: WorkbenchStore, mcp: WorkbenchMCPServer):
                     return
 
                 if path == "/api/bootstrap":
-                    self._send_json(store.get_bootstrap())
+                    boot = store.get_bootstrap()
+                    boot["workspaces"] = manager.list_workspaces()
+                    boot["appVersion"] = APP_VERSION
+                    self._send_json(boot)
+                    return
+
+                if path == "/api/workspaces":
+                    self._send_json({"ok": True, **manager.list_workspaces()})
                     return
 
                 if path == "/api/mcp/info":
@@ -179,7 +347,7 @@ def make_handler(store: WorkbenchStore, mcp: WorkbenchMCPServer):
                         "transport": "streamable-http",
                         "protocolVersions": list(SUPPORTED_PROTOCOL_VERSIONS),
                         "hint": "Send JSON-RPC 2.0 POST requests to /mcp.",
-                    })
+                    }, cors_mcp=True)
                     return
 
                 # ---- Revision exports ----
@@ -207,6 +375,20 @@ def make_handler(store: WorkbenchStore, mcp: WorkbenchMCPServer):
                     backend = store.backends.get(bname)
                     projects = backend.list_projects() if backend.configured else []
                     self._send_json({"ok": True, "backend": backend.backend_type, "projects": projects})
+                    return
+
+                if path == "/api/latex/files":
+                    bname = (qs.get("backend") or [None])[0]
+                    pref = (qs.get("projectRef") or [None])[0]
+                    backend = store.backends.get(bname)
+                    files = backend.list_files(project_ref=pref) if backend.configured else []
+                    tex_files = [f for f in files if f.lower().endswith(".tex")]
+                    self._send_json({
+                        "ok": True,
+                        "backend": backend.backend_type,
+                        "files": files,
+                        "texFiles": tex_files,
+                    })
                     return
 
                 if path in ("/api/latex/pdf", "/api/overleaf/pdf"):
@@ -327,7 +509,10 @@ def make_handler(store: WorkbenchStore, mcp: WorkbenchMCPServer):
                 self._send_json({"ok": False, "error": f"服务器内部错误: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
         def _handle_write(self) -> None:
+            if not self._validate_host():
+                return
             path = urlparse(self.path).path
+            store = manager.active_store
             try:
                 # ---- Streamable HTTP MCP Endpoint ----
                 if path == "/mcp":
@@ -343,18 +528,86 @@ def make_handler(store: WorkbenchStore, mcp: WorkbenchMCPServer):
                             if r is not None:
                                 responses.append(r)
                         if not responses:
-                            self._send_empty(HTTPStatus.ACCEPTED, extra)
+                            self._send_empty(HTTPStatus.ACCEPTED, extra, cors_mcp=True)
                         else:
-                            self._send_json(responses, HTTPStatus.OK, extra)
+                            self._send_json(responses, HTTPStatus.OK, extra, cors_mcp=True)
                         return
                     resp = mcp.handle_message(payload)
                     if resp is None:
-                        self._send_empty(HTTPStatus.ACCEPTED, extra)
+                        self._send_empty(HTTPStatus.ACCEPTED, extra, cors_mcp=True)
                     else:
-                        self._send_json(resp, HTTPStatus.OK, extra)
+                        self._send_json(resp, HTTPStatus.OK, extra, cors_mcp=True)
+                    return
+
+                ok_csrf, csrf_code, csrf_msg = self._validate_csrf_for_browser_write()
+                if not ok_csrf:
+                    self._send_json({"ok": False, "error": csrf_msg}, csrf_code)
                     return
 
                 body = self._read_json_dict()
+
+                # ---- Workspaces ----
+                if path == "/api/workspaces/switch":
+                    boot = manager.switch_workspace(str(body.get("id") or ""))
+                    boot["appVersion"] = APP_VERSION
+                    self._send_json({"ok": True, **boot})
+                    return
+                if path == "/api/workspaces/create":
+                    boot = manager.create_workspace(
+                        name=str(body.get("name") or ""),
+                        venue=str(body.get("venue") or "LaTeX Manuscript"),
+                        tex_path=body.get("texPath"),
+                        backend=body.get("backend"),
+                        project_ref=body.get("projectRef"),
+                        tex_file=str(body.get("texFile") or "main.tex"),
+                        granularity=str(body.get("granularity") or "section"),
+                        recursive=bool(body.get("recursive", True)),
+                        from_demo=bool(body.get("fromDemo", False)),
+                    )
+                    boot["appVersion"] = APP_VERSION
+                    self._send_json({"ok": True, **boot})
+                    return
+                if path == "/api/workspaces/rename":
+                    ws = manager.rename_workspace(
+                        str(body.get("id") or manager.active_id),
+                        name=body.get("name"),
+                        venue=body.get("venue"),
+                    )
+                    self._send_json({"ok": True, "workspaces": ws})
+                    return
+                if path == "/api/workspaces/delete":
+                    boot = manager.delete_workspace(
+                        str(body.get("id") or ""),
+                        remove_files=bool(body.get("removeFiles", False)),
+                    )
+                    boot["appVersion"] = APP_VERSION
+                    self._send_json({"ok": True, **boot})
+                    return
+                if path == "/api/workspaces/import-tex":
+                    backend_name = body.get("backend")
+                    if backend_name in ("texlite", "overleaf", "local") and not body.get("texPath"):
+                        boot = store.import_from_backend(
+                            str(backend_name),
+                            project_ref=body.get("projectRef"),
+                            tex_file=str(body.get("texFile") or "main.tex"),
+                            brand=str(body.get("name") or store.manuscript.get("brandName") or ""),
+                            venue=str(body.get("venue") or store.manuscript.get("targetVenue") or ""),
+                            recursive=bool(body.get("recursive", True)),
+                            preserve_edits=bool(body.get("preserveEdits", False)),
+                        )
+                    else:
+                        boot = store.import_from_tex_file(
+                            Path(str(body.get("texPath") or "")),
+                            brand=str(body.get("name") or ""),
+                            venue=str(body.get("venue") or ""),
+                            granularity=str(body.get("granularity") or "section"),
+                            bind_local=True,
+                            recursive=bool(body.get("recursive", True)),
+                        )
+                    boot["workspaces"] = manager.list_workspaces()
+                    boot["appVersion"] = APP_VERSION
+                    self._send_json({"ok": True, **boot})
+                    return
 
                 # ---- Revision Studio ----
                 if path in ("/api/revision/state", "/api/state"):
@@ -379,15 +632,22 @@ def make_handler(store: WorkbenchStore, mcp: WorkbenchMCPServer):
                     return
                 if path in ("/api/revision/reload", "/api/manuscript/reload"):
                     store.reload_manuscript()
-                    self._send_json(store.get_bootstrap())
+                    boot = store.get_bootstrap()
+                    boot["workspaces"] = manager.list_workspaces()
+                    self._send_json(boot)
                     return
 
                 # ---- LaTeX / TexLite / Overleaf ----
+                if path == "/api/latex/configure":
+                    res = manager.configure_backend(str(body.get("backend") or ""), body)
+                    self._send_json(res)
+                    return
                 if path == "/api/latex/select":
                     res = store.switch_backend(
                         str(body.get("backend") or store.backends.active_name),
                         project_ref=body.get("projectRef"),
                     )
+                    res["workspaces"] = manager.list_workspaces()
                     self._send_json({"ok": True, **res})
                     return
                 if path in ("/api/latex/sync", "/api/overleaf/sync"):
@@ -406,6 +666,7 @@ def make_handler(store: WorkbenchStore, mcp: WorkbenchMCPServer):
                         version_comment=str(body.get("versionComment", "")),
                         do_compile=bool(body.get("compile", True)),
                         engine=body.get("engine"),
+                        allow_skip_snapshot=bool(body.get("allowSkipSnapshot", False)),
                     )
                     self._send_json(res)
                     return
@@ -543,43 +804,68 @@ def create_server(
     host: str = "127.0.0.1",
     port: int = 18092,
     data_dir: Path | None = None,
+    workspaces_root: Path | None = None,
     env_file: Path | None = None,
     preferred_backend: str | None = None,
     include_user_home_skills: bool = True,
     extra_skill_dirs: list[Path] | None = None,
-) -> tuple[ThreadingHTTPServer, WorkbenchStore, WorkbenchMCPServer]:
-    resolved_data = data_dir or Path(os.environ.get("WORKBENCH_DATA_DIR", str(ROOT / "data")))
-    store = WorkbenchStore(
-        data_dir=resolved_data,
+    allowed_hosts: str = "",
+) -> tuple[ThreadingHTTPServer, Any, WorkbenchMCPServer]:
+    resolved_data = data_dir
+    if resolved_data is None and workspaces_root is None:
+        env_data = os.environ.get("WORKBENCH_DATA_DIR")
+        if env_data:
+            resolved_data = Path(env_data)
+        else:
+            resolved_data = ROOT / "data"
+
+    manager = WorkspaceManager(
         repo_root=ROOT,
+        workspaces_root=workspaces_root,
+        single_data_dir=resolved_data if workspaces_root is None else None,
         env_file=env_file,
         preferred_backend=preferred_backend,
         include_user_home_skills=include_user_home_skills,
         extra_skill_dirs=extra_skill_dirs,
     )
-    mcp = WorkbenchMCPServer(store)
-    server = ThreadingHTTPServer((host, port), make_handler(store, mcp))
-    return server, store, mcp
+    mcp = WorkbenchMCPServer(lambda: manager.active_store)
+    any_port, exact_pairs = build_allowed_hosts(host, allowed_hosts or os.environ.get("ALLOWED_HOSTS", ""))
+    server = ThreadingHTTPServer((host, port), make_handler(manager, mcp, any_port, exact_pairs))
+    if manager.single_mode:
+        return server, manager.active_store, mcp
+    return server, manager, mcp
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Paper Workbench — Unified Academic Revision & Rebuttal Studio")
+    parser = argparse.ArgumentParser(description="Paper Workbench Desktop — Revision & Rebuttal Studio")
     parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "18092")))
     parser.add_argument("--data-dir", type=Path, default=None)
+    parser.add_argument("--workspaces-root", type=Path, default=None)
+    parser.add_argument("--desktop-mode", action="store_true", help="Use per-user AppData workspaces root and emit READY URL.")
     parser.add_argument("--env-file", type=Path, default=None)
     parser.add_argument("--backend", default=None, help="Preferred LaTeX backend: auto|texlite|overleaf|local")
+    parser.add_argument("--allowed-hosts", default=os.environ.get("ALLOWED_HOSTS", ""))
     args = parser.parse_args()
 
-    server, store, mcp = create_server(
+    ws_root = args.workspaces_root
+    if args.desktop_mode and ws_root is None and args.data_dir is None:
+        ws_root = default_desktop_workspaces_root()
+
+    server, obj, mcp = create_server(
         host=args.host,
         port=args.port,
         data_dir=args.data_dir,
+        workspaces_root=ws_root,
         env_file=args.env_file,
         preferred_backend=args.backend,
+        allowed_hosts=args.allowed_hosts,
     )
+    actual_port = server.server_address[1]
+    store = obj.active_store if hasattr(obj, "active_store") else obj
+    print(f"READY http://{args.host}:{actual_port}", flush=True)
     print(
-        f"[Paper Workbench] Serving http://{args.host}:{args.port} "
+        f"[Paper Workbench Desktop] Serving http://{args.host}:{actual_port} "
         f"| backend={store.backends.active_name} "
         f"| skills={len(store.skills.get_active_names())}/{len(store.skills.list_skills())} "
         f"| mcp=/mcp ({len(mcp.get_tools_metadata())} tools) "

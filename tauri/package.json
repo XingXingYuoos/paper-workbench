@@ -1,0 +1,14 @@
+{
+  "name": "paper-workbench-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Apple Liquid Glass Desktop Client for Paper Workbench (Three-Pane Revision + Rebuttal + LaTeX/MCP)",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0"
+  }
+}

@@ -1,4 +1,4 @@
-/* Paper Workbench · 学术论文精修与审稿回复工作台 — Unified Dual-Mode Controller */
+/* Paper Workbench Desktop · Apple Liquid Glass × Three-Pane Studio + Rebuttal + MCP */
 (function () {
   'use strict';
 
@@ -25,31 +25,47 @@
   const REB_ISSUE_SECTIONS = new Set(['W', 'Q', 'F', 'A', 'M']);
   const REB_STATUS_LABEL = { todo: '未开始', writing: '写作中', done: '已完成' };
 
+  function readPref(key, fallback) {
+    try {
+      const v = localStorage.getItem(key);
+      return v === null ? fallback : v;
+    } catch (_) {
+      return fallback;
+    }
+  }
+  function savePref(key, val) {
+    try { localStorage.setItem(key, String(val)); } catch (_) {}
+  }
+
   const app = {
-    mode: 'revision', // revision | rebuttal
-    // Revision Studio state
+    mode: 'revision',
+    railCollapsed: readPref('pw:railCollapsed', '0') === '1',
+    sidebarCollapsed: readPref('pw:sidebarCollapsed', '0') === '1',
+
+    workspaces: { activeId: '', items: [], singleMode: false, workspacesRoot: '' },
     manuscript: null,
     revState: null,
     pushHistory: [],
     latex: { activeBackend: 'local', configured: true, current: {}, backends: {}, hasCachedPdf: false },
+
     activeSection: 'all',
     activeId: '',
     revFilter: 'all',
-    revLang: 'both',
-    revView: 'stacked',
+    revLang: readPref('pw:revLang', 'both'),
+    revView: readPref('pw:revView', 'tri'), // tri | inline | side | stacked
+    finalMode: { zh: 'edit', en: 'edit' }, // edit | vs-orig | vs-ai
+    syncScroll: readPref('pw:syncScroll', '1') !== '0',
     showStrike: false,
     showTint: true,
     cleanTex: true,
     origZhOpen: false,
-    enEditOpen: false,
     isComposingZh: false,
-    editorFirstForId: null,
-    editorFirstFlag: false,
     revSearch: '',
     revSaveTimer: null,
     revPendingPatch: {},
+    undoStack: { zh: {}, en: {} },
+    paraCache: { zh: { orig: [], ai: [] }, en: { orig: [], ai: [] } },
 
-    // Rebuttal Studio state
     rebData: null,
     rebState: null,
     rebCaps: { codex: false, limit: 1500, message: '' },
@@ -57,13 +73,17 @@
     rebSaveTimer: null,
     rebPollingJobs: new Set(),
 
-    // Bridge, Skills, Issues, Backend picker temp state
     bridge: { revisionStatus: {}, byRevision: {} },
     skills: [],
     activeSkills: [],
     issues: [],
     pickerBackend: 'local',
     linkingPointId: '',
+    texliteProjects: [],
+    tlSelectedProj: null,
+    hubTab: 'mine',
+    renamingWsId: '',
+    freshDismissed: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -129,12 +149,6 @@
     $('manual-copy-text').select();
   }
 
-  function autoResize(ta, minH = 108, maxH = 680) {
-    if (!ta || ta.offsetParent === null) return;
-    ta.style.height = 'auto';
-    ta.style.height = `${Math.min(maxH, Math.max(minH, ta.scrollHeight + 4))}px`;
-  }
-
   function updateSegment(container, attr, value) {
     if (!container) return;
     for (const btn of container.querySelectorAll('button')) {
@@ -143,8 +157,64 @@
   }
 
   // =========================================================================
-  // DUAL-MODE SWITCHER & GLOBAL TOPBAR
+  // NATIVE DESKTOP SHELL BRIDGE (WebView2 postMessage)
   // =========================================================================
+  const desktopPending = new Map();
+  let desktopSeq = 0;
+
+  window.addEventListener('pw-desktop-reply', (ev) => {
+    const detail = ev.detail || {};
+    const cb = desktopPending.get(detail.id);
+    if (cb) {
+      desktopPending.delete(detail.id);
+      cb(detail);
+    }
+  });
+
+  function hasDesktopHost() {
+    return Boolean(window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function');
+  }
+
+  function callDesktopHost(action, payload = {}) {
+    if (!hasDesktopHost()) return Promise.resolve({ ok: false, unsupported: true });
+    return new Promise((resolve) => {
+      const id = `pw_${++desktopSeq}_${Date.now()}`;
+      desktopPending.set(id, resolve);
+      window.chrome.webview.postMessage(JSON.stringify({ id, action, ...payload }));
+      setTimeout(() => {
+        if (desktopPending.has(id)) {
+          desktopPending.delete(id);
+          resolve({ ok: false, timeout: true });
+        }
+      }, 120000);
+    });
+  }
+
+  // =========================================================================
+  // NAVIGATION & GLOBAL TOPBAR
+  // =========================================================================
+  function applyShellState() {
+    $('desktop-frame').classList.toggle('rail-collapsed', app.railCollapsed);
+    $('rail-collapse-label').textContent = app.railCollapsed ? '展开导航' : '收起导航';
+
+    const wsEl = $('workspace');
+    wsEl.classList.toggle('sidebar-collapsed', app.sidebarCollapsed);
+    $('sidebar-toggle-label').textContent = app.sidebarCollapsed ? '展开目录' : '收起目录';
+
+    $('zh-tri-stage').dataset.view = app.revView;
+    $('en-tri-stage').dataset.view = app.revView;
+    const singleLang = app.revLang !== 'both';
+    $('zh-tri-stage').classList.toggle('is-single-lang', singleLang);
+    $('en-tri-stage').classList.toggle('is-single-lang', singleLang);
+    $('btn-jump-en').hidden = app.revLang !== 'both';
+    $('btn-jump-zh').hidden = app.revLang !== 'both';
+
+    updateSegment($('view-segment'), 'view', app.revView);
+    updateSegment($('lang-segment'), 'lang', app.revLang);
+    $('tog-sync-scroll').setAttribute('aria-pressed', String(app.syncScroll));
+    $('tog-sync-scroll').disabled = app.revView === 'stacked';
+  }
+
   function setAppMode(mode) {
     if (mode !== 'revision' && mode !== 'rebuttal') return;
     app.mode = mode;
@@ -153,15 +223,12 @@
     $('view-rebuttal').hidden = mode !== 'rebuttal';
     $('rev-top-actions').hidden = mode !== 'revision';
     $('reb-top-actions').hidden = mode !== 'rebuttal';
-    for (const btn of $('mode-switcher').querySelectorAll('.mode-tab')) {
+    for (const btn of $('mode-switcher').querySelectorAll('[data-app-mode]')) {
       btn.setAttribute('aria-selected', String(btn.dataset.appMode === mode));
     }
-    if (mode === 'revision') {
-      renderRevisionAll();
-    } else {
-      renderRebuttalAll();
-    }
-    try { localStorage.setItem('pw:lastMode', mode); } catch (_) {}
+    if (mode === 'revision') renderRevisionAll();
+    else renderRebuttalAll();
+    savePref('pw:lastMode', mode);
   }
 
   function renderTopbarMeta() {
@@ -171,6 +238,8 @@
     const mark = ms.brandMark || brand.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'PW';
     document.title = `${brand} · Paper Workbench`;
     $('brand-mark').textContent = mark;
+    $('rail-ws-name').textContent = brand;
+    $('rail-ws-sub').textContent = app.workspaces?.singleMode ? '单工作区模式' : `${(app.workspaces?.items || []).length} 个工作区 · 切换 ▾`;
     $('brand-name').textContent = brand;
     $('brand-venue').textContent = venue;
 
@@ -181,13 +250,10 @@
     $('backend-dot').classList.toggle('warn', !app.latex?.configured);
 
     const extLink = $('backend-open-link');
-    if (cur.projectUrl) {
-      extLink.href = cur.projectUrl;
-      extLink.hidden = false;
-    } else {
-      extLink.hidden = true;
-    }
+    if (cur.projectUrl) { extLink.href = cur.projectUrl; extLink.hidden = false; }
+    else extLink.hidden = true;
 
+    $('ws-count-badge').textContent = String((app.workspaces?.items || []).length || 1);
     $('skills-count-badge').textContent = String(app.activeSkills.length);
     const openIssues = app.issues.filter((i) => i.status !== 'resolved').length;
     const issBadge = $('issues-count-badge');
@@ -196,12 +262,12 @@
   }
 
   // =========================================================================
-  // TOKEN DIFF ENGINE (REVISION STUDIO)
+  // HIERARCHICAL LOSSLESS DIFF ENGINE & THREE-PANE PARAGRAPH HELPERS
   // =========================================================================
   function tokenize(text, isEn) {
     if (!text) return [];
     if (isEn) {
-      const re = /\\(?:citep|cite|ref|emph|textbf|texttt)\{[^}]*\}|\\item\b|\\[A-Za-z]+|---|--|\s+|[A-Za-z0-9]+(?:['’\-][A-Za-z0-9]+)*|[^\sA-Za-z0-9]/g;
+      const re = /\\(?:citep|cite|citeyearpar|ref|emph|textbf|texttt)\{[^}]*\}|\\item\b|\\[A-Za-z]+|---|--|\s+|[A-Za-z0-9]+(?:['’\-][A-Za-z0-9]+)*|[^\sA-Za-z0-9]/g;
       return text.match(re) || [];
     }
     const re = /[A-Za-z0-9]+(?:[.,\-–—/][A-Za-z0-9]+)*|\s+|[\u4e00-\u9fff]|[^\s\u4e00-\u9fffA-Za-z0-9]/g;
@@ -266,10 +332,10 @@
       const cur = ops[k];
       if (
         cur.type === 'eq' && cur.text.length <= 2 && /^[\s,，、；;:：]+$/.test(cur.text) &&
-        k > 0 && k < ops.length - 1 && ops[k - 1].type !== 'eq' && ops[k + 1].type !== 'eq' &&
-        ops[k - 1].type === 'del'
+        k > 0 && k < ops.length - 1 && ops[k - 1].type === 'del' && ops[k + 1].type === 'add'
       ) {
         polished[polished.length - 1].text += cur.text;
+        polished.push({ type: 'add', text: cur.text });
         continue;
       }
       const prev = polished[polished.length - 1];
@@ -279,10 +345,117 @@
     return polished;
   }
 
+  function splitPreservingSep(text, sepRe) {
+    if (!text) return [];
+    const parts = text.split(sepRe);
+    const out = [];
+    for (let i = 0; i < parts.length; i++) if (parts[i] !== '') out.push(parts[i]);
+    return out;
+  }
+
+  function blockTokenSet(block, isEn) {
+    const toks = tokenize(block, isEn);
+    const s = new Set();
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i].trim();
+      if (t) s.add(t);
+    }
+    return s;
+  }
+
+  function blockSim(a, setA, b, setB) {
+    if (a === b) return 1.5;
+    const wsA = /^\s+$/.test(a);
+    const wsB = /^\s+$/.test(b);
+    if (wsA && wsB) return 1.0;
+    if (wsA || wsB) return 0.0;
+    if (setA.size === 0 || setB.size === 0) return 0.0;
+    let inter = 0;
+    const [small, big] = setA.size <= setB.size ? [setA, setB] : [setB, setA];
+    for (const tok of small) if (big.has(tok)) inter++;
+    return (2 * inter) / (setA.size + setB.size);
+  }
+
+  function alignBlocksAndDiff(blocksA, blocksB, isEn, subDiffFn) {
+    const P = blocksA.length;
+    const Q = blocksB.length;
+    if (P === 0) return blocksB.length ? [{ type: 'add', text: blocksB.join('') }] : [];
+    if (Q === 0) return [{ type: 'del', text: blocksA.join('') }];
+
+    const setsA = blocksA.map((b) => blockTokenSet(b, isEn));
+    const setsB = blocksB.map((b) => blockTokenSet(b, isEn));
+    const stride = Q + 1;
+    const dp = new Float32Array((P + 1) * stride);
+    const choice = new Uint8Array((P + 1) * stride);
+
+    for (let i = P - 1; i >= 0; i--) {
+      const row = i * stride;
+      const nextRow = (i + 1) * stride;
+      for (let j = Q - 1; j >= 0; j--) {
+        let best = dp[nextRow + j];
+        let ch = 2;
+        if (dp[row + j + 1] > best) { best = dp[row + j + 1]; ch = 3; }
+        const sim = blockSim(blocksA[i], setsA[i], blocksB[j], setsB[j]);
+        if (sim >= 0.22) {
+          const cand = sim + dp[nextRow + j + 1];
+          if (cand > best) { best = cand; ch = 1; }
+        }
+        dp[row + j] = best;
+        choice[row + j] = ch;
+      }
+    }
+
+    const ops = [];
+    const pushOp = (type, text) => {
+      if (!text) return;
+      const prev = ops[ops.length - 1];
+      if (prev && prev.type === type) prev.text += text;
+      else ops.push({ type, text });
+    };
+    let i = 0; let j = 0;
+    while (i < P && j < Q) {
+      const ch = choice[i * stride + j];
+      if (ch === 1) {
+        if (blocksA[i] === blocksB[j]) pushOp('eq', blocksA[i]);
+        else for (const op of subDiffFn(blocksA[i], blocksB[j])) pushOp(op.type, op.text);
+        i++; j++;
+      } else if (ch === 2) pushOp('del', blocksA[i++]);
+      else pushOp('add', blocksB[j++]);
+    }
+    while (i < P) pushOp('del', blocksA[i++]);
+    while (j < Q) pushOp('add', blocksB[j++]);
+    return ops;
+  }
+
+  function diffText(orig, rev, isEn) {
+    if (orig === rev) return orig ? [{ type: 'eq', text: orig }] : [];
+    const tokA = tokenize(orig, isEn);
+    const tokB = tokenize(rev, isEn);
+    if (tokA.length * tokB.length <= 320000) return diffTokens(tokA, tokB);
+
+    const diffLineLevel = (aStr, bStr) => {
+      if (aStr === bStr) return aStr ? [{ type: 'eq', text: aStr }] : [];
+      const tA = tokenize(aStr, isEn);
+      const tB = tokenize(bStr, isEn);
+      if (tA.length * tB.length <= 320000) return diffTokens(tA, tB);
+      const linesA = splitPreservingSep(aStr, /(\n)/);
+      const linesB = splitPreservingSep(bStr, /(\n)/);
+      if (linesA.length * linesB.length <= 200000 && (linesA.length > 1 || linesB.length > 1)) {
+        return alignBlocksAndDiff(linesA, linesB, isEn, (la, lb) => diffTokens(tokenize(la, isEn), tokenize(lb, isEn)));
+      }
+      return diffTokens(tA, tB);
+    };
+
+    const parasA = splitPreservingSep(orig, /(\n\s*\n)/);
+    const parasB = splitPreservingSep(rev, /(\n\s*\n)/);
+    if (parasA.length > 1 || parasB.length > 1) return alignBlocksAndDiff(parasA, parasB, isEn, diffLineLevel);
+    return diffLineLevel(orig, rev);
+  }
+
   function formatFragment(text, isEn) {
     if (!isEn || !app.cleanTex) return escHtml(text);
     const parts = [];
-    const re = /\\(?:citep|cite)\{([^}]*)\}|\\ref\{([^}]*)\}|\\item\b|---|--|~/g;
+    const re = /\\(?:citep|cite|citeyearpar)\{([^}]*)\}|\\ref\{([^}]*)\}|\\item\b|---|--|~/g;
     let last = 0;
     let m;
     while ((m = re.exec(text)) !== null) {
@@ -290,7 +463,7 @@
       if (m[1] !== undefined) {
         const keys = m[1].split(',').map((s) => s.trim()).filter(Boolean);
         const label = keys.length === 1 ? keys[0].replace(/\d{4}.*$/, '') : `${keys.length} refs`;
-        parts.push(`<span class="cite-pill" title="${escHtml('\\cite{' + m[1] + '}')}">[${escHtml(label)}]</span>`);
+        parts.push(`<span class="cite-pill" title="${escHtml(m[0])}">[${escHtml(label)}]</span>`);
       } else if (m[2] !== undefined) {
         parts.push(`<span class="cite-pill" title="${escHtml('\\ref{' + m[2] + '}')}">§${escHtml(m[2])}</span>`);
       } else if (m[0] === '\\item') parts.push('•');
@@ -304,31 +477,66 @@
   }
 
   function renderDiffViews(orig, rev, isEn) {
-    const ops = diffTokens(tokenize(orig, isEn), tokenize(rev, isEn));
-    let origHtml = '';
-    let revHtml = '';
+    const ops = diffText(orig, rev, isEn);
     let inlineHtml = '';
     let delChars = 0;
     let addChars = 0;
     for (const op of ops) {
       const f = formatFragment(op.text, isEn);
-      if (op.type === 'eq') {
-        origHtml += f; revHtml += f; inlineHtml += f;
-      } else if (op.type === 'del') {
-        delChars += op.text.trim().length;
-        const w = `<span class="diff-del">${f}</span>`;
-        origHtml += w; inlineHtml += w;
-      } else if (op.type === 'add') {
-        addChars += op.text.trim().length;
-        const w = `<strong class="diff-add">${f}</strong>`;
-        revHtml += w; inlineHtml += w;
+      if (op.type === 'eq') inlineHtml += f;
+      else if (op.type === 'del') { delChars += op.text.trim().length; inlineHtml += `<span class="diff-del">${f}</span>`; }
+      else if (op.type === 'add') { addChars += op.text.trim().length; inlineHtml += `<strong class="diff-add">${f}</strong>`; }
+    }
+    return { ops, inlineHtml, delChars, addChars, identical: delChars === 0 && addChars === 0 };
+  }
+
+  const splitParagraphs = (text) => String(text || '').replace(/\r\n/g, '\n').split(/\n\s*\n/);
+
+  function buildParagraphBlocksHtml(ops, side, isEn, langKey) {
+    const paras = [''];
+    for (const op of ops) {
+      if (side === 'orig' && op.type === 'add') continue;
+      if (side === 'ai' && op.type === 'del') continue;
+      const chunks = op.text.split(/\n\s*\n/);
+      for (let c = 0; c < chunks.length; c++) {
+        if (c > 0) paras.push('');
+        const chunk = chunks[c];
+        if (!chunk) continue;
+        const f = formatFragment(chunk, isEn);
+        if (op.type === 'del') paras[paras.length - 1] += `<span class="diff-del">${f}</span>`;
+        else if (op.type === 'add') paras[paras.length - 1] += `<strong class="diff-add">${f}</strong>`;
+        else paras[paras.length - 1] += f;
       }
     }
-    return { origHtml, revHtml, inlineHtml, delChars, addChars, identical: delChars === 0 && addChars === 0 };
+    if (side === 'inline') {
+      return paras.map((html, idx) =>
+        `<div class="para-block is-inline-block" data-para-idx="${idx}"><div class="para-text">${html || '&nbsp;'}</div></div>`
+      ).join('');
+    }
+    return paras.map((html, idx) =>
+      `<div class="para-block" data-para-idx="${idx}" data-para-lang="${langKey}" data-para-side="${side}"><button type="button" class="para-adopt-btn" data-adopt-lang="${langKey}" data-adopt-side="${side}" data-para-idx="${idx}" title="将这一段采用到右侧「最终定稿」（支持撤销）">采用此段 →</button><div class="para-text">${html || '&nbsp;'}</div></div>`
+    ).join('');
+  }
+
+  function countTextUnits(text, isEn) {
+    const s = String(text || '').trim();
+    if (!s) return isEn ? '0 words' : '0 字';
+    if (isEn) return `${s.split(/\s+/).filter(Boolean).length} words`;
+    return `${s.replace(/\s+/g, '').length} 字`;
+  }
+
+  function autoResizePaneTextarea(ta) {
+    if (!ta) return;
+    if (app.revView !== 'stacked' && app.revView !== 'side') {
+      ta.style.height = '';
+      return;
+    }
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.max(150, ta.scrollHeight + 8)}px`;
   }
 
   // =========================================================================
-  // REVISION STUDIO DATA & RENDERING
+  // REVISION STUDIO DATA & THREE-PANE RENDERING
   // =========================================================================
   function getRevItem(id) {
     return (app.manuscript?.items || []).find((x) => x.id === id) || null;
@@ -386,13 +594,28 @@
     });
   }
 
+  function pushUndo(langKey, id, prevText) {
+    const map = app.undoStack[langKey];
+    const stack = map[id] || (map[id] = []);
+    if (stack.length && stack[stack.length - 1] === prevText) return;
+    stack.push(prevText);
+    if (stack.length > 25) stack.shift();
+  }
+  function popUndo(langKey, id) {
+    const stack = app.undoStack[langKey]?.[id];
+    return stack && stack.length ? stack.pop() : null;
+  }
+  function hasUndo(langKey, id) {
+    return Boolean(app.undoStack[langKey]?.[id]?.length);
+  }
+
   function queueRevSave(id, patch) {
     const cur = app.revState.items[id] || (app.revState.items[id] = getRevItemState(id));
     Object.assign(cur, patch);
     app.revPendingPatch[id] = Object.assign(app.revPendingPatch[id] || {}, patch);
     setSaveStatus('busy', '正在保存…');
     clearTimeout(app.revSaveTimer);
-    app.revSaveTimer = setTimeout(flushRevSave, 450);
+    app.revSaveTimer = setTimeout(flushRevSave, 420);
   }
 
   async function flushRevSave() {
@@ -423,6 +646,10 @@
       const s = getRevItemState(it.id).status;
       return s === 'approved' || s === 'pushed';
     });
+    const pendingCount = proposed.filter((it) => {
+      const s = getRevItemState(it.id).status;
+      return s === 'pending' || s === 'needs_work';
+    }).length;
     const pushed = items.filter((it) => getRevItemState(it.id).status === 'pushed');
     const readyToPush = items.filter(isPushCandidate);
     const needSync = items.filter((it) => getRevItemState(it.id).zhNeedsEnSync);
@@ -432,9 +659,14 @@
     $('stat-pushed').textContent = String(pushed.length);
     $('progress-fill').style.width = `${proposed.length ? Math.round((approvedOrPushed.length / proposed.length) * 100) : 0}%`;
 
+    const railBadge = $('rail-rev-badge');
+    railBadge.hidden = pendingCount === 0;
+    railBadge.textContent = String(pendingCount);
+
     $('btn-zh-sync-list').hidden = needSync.length === 0;
     $('zh-sync-badge').textContent = String(needSync.length);
     $('push-count-badge').textContent = String(readyToPush.length);
+    $('rev-fresh-callout').hidden = proposed.length > 0 || app.freshDismissed;
   }
 
   function renderRevSections() {
@@ -466,7 +698,7 @@
     const visible = getVisibleRevItems();
     $('list-count').textContent = `${visible.length} 项`;
     if (!visible.length) {
-      list.innerHTML = `<div class="unchanged-banner">当前筛选条件下暂无段落。</div>`;
+      list.innerHTML = `<div class="unchanged-banner">当前筛选条件下暂无段落。可切换顶部章节或点击「全文」。</div>`;
       return;
     }
     if (!visible.some((x) => x.id === app.activeId)) app.activeId = visible[0].id;
@@ -493,7 +725,7 @@
             <span class="status-pill ${pillCls}">${escHtml(pillLabel)}</span>
           </div>
           <div class="oi-title">${escHtml(it.title)}</div>
-          <div class="oi-preview">${escHtml(preview.replace(/\s+/g, ' ').slice(0, 110))}</div>
+          <div class="oi-preview">${escHtml(preview.replace(/\s+/g, ' ').slice(0, 100))}</div>
           ${flags.length ? `<div class="oi-flags">${flags.join('')}</div>` : ''}
           ${noteFlag}
         </button>
@@ -501,63 +733,101 @@
     }).join('');
   }
 
-  function buildDiffCardsHtml(orig, rev, isEn) {
-    const d = renderDiffViews(orig, rev, isEn);
-    const proseCls = `diff-prose ${isEn ? 'en-prose' : ''} ${isEn && !app.cleanTex ? 'raw-tex' : ''}`;
-    const copyOrig = `<button class="btn btn-sm btn-quiet btn-copy" data-copy-text="${escHtml(orig)}">复制原稿</button>`;
-    const copyRev = `<button class="btn btn-sm btn-quiet btn-copy" data-copy-text="${escHtml(rev)}">复制新稿</button>`;
+  function renderFinalPaneState(it, langKey) {
+    const isEn = langKey === 'en';
+    const st = getRevItemState(it.id);
+    const origText = isEn ? it.orig_en : getEffectiveOrigZh(it);
+    const aiText = isEn ? it.rev_en : it.rev_zh;
+    const finalText = isEn ? st.rev_en : st.rev_zh;
+    const mode = app.finalMode[langKey];
 
-    if (d.identical) {
-      if (!isEn) {
-        return {
-          statsHtml: `<span>与中文原稿一致</span>`,
-          bodyHtml: `<div class="unchanged-banner">当前与中文原稿一致。直接在下方中文编辑框改写，将实时生成「标红原稿 + 加粗新文」对照。</div>`,
-          identical: true,
-        };
+    const originPill = $(`${langKey}-final-origin`);
+    if (finalText.trim() === origText.trim()) {
+      originPill.textContent = '同原稿';
+      originPill.className = 'origin-pill is-orig';
+    } else if (finalText.trim() === aiText.trim()) {
+      originPill.textContent = '同 AI 稿';
+      originPill.className = 'origin-pill is-ai';
+    } else {
+      originPill.textContent = '已自定稿';
+      originPill.className = 'origin-pill is-custom';
+    }
+
+    $(`${langKey}-final-count`).textContent = countTextUnits(finalText, isEn);
+    $(`btn-${langKey}-undo`).hidden = !hasUndo(langKey, it.id);
+    updateSegment($(`${langKey}-final-mode`), 'fmode', mode);
+
+    const ta = $(`${langKey}-inline-editor`);
+    const diffEl = $(`${langKey}-final-diff`);
+    if (isEn) {
+      ta.classList.toggle('raw-tex-area', !app.cleanTex);
+      diffEl.classList.toggle('raw-tex', !app.cleanTex);
+    }
+
+    if (mode === 'edit') {
+      ta.hidden = false;
+      diffEl.hidden = true;
+      autoResizePaneTextarea(ta);
+    } else {
+      ta.hidden = true;
+      diffEl.hidden = false;
+      const baseRef = mode === 'vs-orig' ? origText : aiText;
+      const baseLabel = mode === 'vs-orig' ? '原稿' : 'AI 拟改';
+      const d = renderDiffViews(baseRef, finalText, isEn);
+      if (d.identical) {
+        diffEl.innerHTML = `<div class="unchanged-banner">当前最终定稿与「${baseLabel}」完全一致。点击上方「编辑」即可直接打磨内容。</div>`;
+      } else {
+        diffEl.innerHTML = `
+          <div class="final-diff-meta">
+            <span>定稿对比${baseLabel}：</span>
+            <span class="stat-red">删改 ${d.delChars}</span>
+            <span>·</span>
+            <span class="stat-bold">新写 ${d.addChars}</span>
+          </div>
+          <div class="final-diff-body">${d.inlineHtml}</div>
+        `;
       }
-      return {
-        statsHtml: `<span>与 LaTeX 原稿一致</span>`,
-        bodyHtml: `<div class="diff-card"><div class="diff-card-head"><span class="diff-label"><span class="label-dot dot-inline"></span>LaTeX 原稿（未修改）</span>${copyOrig}</div><div class="${proseCls}">${formatFragment(orig, true)}</div></div>`,
-        identical: true,
-      };
     }
 
-    const statsHtml = `<span class="stat-red">标红删改 ${d.delChars}</span><span>·</span><span class="stat-bold">加粗新写 ${d.addChars}</span>`;
-    if (app.revView === 'inline') {
-      return {
-        statsHtml,
-        bodyHtml: `<div class="diff-card"><div class="diff-card-head"><span class="diff-label"><span class="label-dot dot-inline"></span>行内修订视图（红字为原稿，加粗为新文）</span>${copyRev}</div><div class="${proseCls}">${d.inlineHtml}</div></div>`,
-        identical: false,
-      };
+    if (!isEn) {
+      $('zh-sync-pill').hidden = !st.zhNeedsEnSync;
+      $('btn-mark-en-synced').hidden = !st.zhNeedsEnSync;
     }
-    const pairCls = app.revView === 'side' ? 'diff-pair layout-side' : 'diff-pair';
-    return {
-      statsHtml,
-      bodyHtml: `
-        <div class="${pairCls}">
-          <div class="diff-card"><div class="diff-card-head"><span class="diff-label"><span class="label-dot dot-red"></span>原稿（修改处标红）</span>${copyOrig}</div><div class="${proseCls}">${d.origHtml}</div></div>
-          <div class="diff-card"><div class="diff-card-head"><span class="diff-label"><span class="label-dot dot-bold"></span>修改后（改动处加粗）</span>${copyRev}</div><div class="${proseCls}">${d.revHtml}</div></div>
-        </div>
-      `,
-      identical: false,
+  }
+
+  function renderReferencePanes(it, langKey) {
+    const isEn = langKey === 'en';
+    const origText = isEn ? it.orig_en : getEffectiveOrigZh(it);
+    const aiText = isEn ? it.rev_en : it.rev_zh;
+
+    app.paraCache[langKey] = {
+      orig: splitParagraphs(origText),
+      ai: splitParagraphs(aiText),
     };
-  }
 
-  function renderZhDiffOnly(it) {
-    const st = getRevItemState(it.id);
-    const zhRes = buildDiffCardsHtml(getEffectiveOrigZh(it), st.rev_zh, false);
-    $('zh-diff-stats').innerHTML = zhRes.statsHtml;
-    $('zh-diff-host').innerHTML = zhRes.bodyHtml;
-    $('zh-sync-pill').hidden = !st.zhNeedsEnSync;
-    $('btn-mark-en-synced').hidden = !st.zhNeedsEnSync;
-  }
+    const d = renderDiffViews(origText, aiText, isEn);
+    const statsEl = $(`${langKey}-diff-stats`);
+    statsEl.innerHTML = d.identical
+      ? `<span>AI 拟改与原稿一致</span>`
+      : `<span>AI 改动：</span><span class="stat-red">标红 ${d.delChars}</span><span>·</span><span class="stat-bold">加粗 ${d.addChars}</span>`;
 
-  function renderEnDiffOnly(it) {
-    const st = getRevItemState(it.id);
-    const enRes = buildDiffCardsHtml(it.orig_en, st.rev_en, true);
-    $('en-diff-stats').innerHTML = enRes.statsHtml;
-    $('en-diff-host').innerHTML = enRes.bodyHtml;
-    $('btn-reset-en').hidden = !it.hasProposal || st.rev_en.trim() === it.rev_en.trim();
+    const origEl = $(`${langKey}-pane-orig`);
+    const aiEl = $(`${langKey}-pane-ai`);
+    if (isEn) {
+      origEl.classList.toggle('raw-tex', !app.cleanTex);
+      aiEl.classList.toggle('raw-tex', !app.cleanTex);
+    }
+
+    if (app.revView === 'inline') {
+      $(`${langKey}-ai-pane-name`).textContent = '①+② 行内对照（原稿 / AI）';
+      $(`${langKey}-ai-pane-sub`).textContent = '红删 / 粗增';
+      aiEl.innerHTML = buildParagraphBlocksHtml(d.ops, 'inline', isEn, langKey);
+    } else {
+      $(`${langKey}-ai-pane-name`).textContent = '② AI 拟改';
+      $(`${langKey}-ai-pane-sub`).textContent = '新改处加粗';
+      origEl.innerHTML = buildParagraphBlocksHtml(d.ops, 'orig', isEn, langKey);
+      aiEl.innerHTML = buildParagraphBlocksHtml(d.ops, 'ai', isEn, langKey);
+    }
   }
 
   function renderRevInspector() {
@@ -567,11 +837,7 @@
     const origZh = getEffectiveOrigZh(it);
     const secObj = (app.manuscript.sections || []).find((s) => s.id === it.section);
 
-    if (app.editorFirstForId !== it.id) {
-      app.editorFirstForId = it.id;
-      app.editorFirstFlag = st.rev_zh.trim() === origZh.trim();
-    }
-    $('zh-studio').classList.toggle('editor-first', app.editorFirstFlag);
+    applyShellState();
 
     $('ins-section').textContent = secObj ? (secObj.code === 'ABS' ? 'Abstract' : `${secObj.code}. ${secObj.title}`) : it.section;
     $('ins-code').textContent = it.code;
@@ -590,7 +856,6 @@
       anchorPill.hidden = true;
     }
 
-    // Reverse Rebuttal <-> Revision Bridge chips
     const linkedRebs = app.bridge?.byRevision?.[it.id] || [];
     const bridgeStrip = $('ins-linked-rebuttals');
     if (linkedRebs.length) {
@@ -617,22 +882,18 @@
     $('zh-studio').hidden = !showZh;
     $('en-studio').hidden = !showEn;
 
-    $('btn-load-ai-zh').hidden = !it.hasProposal;
     $('orig-zh-editor-wrap').hidden = !app.origZhOpen;
     $('btn-toggle-orig-zh').setAttribute('aria-pressed', String(app.origZhOpen));
     const origTa = $('orig-zh-editor');
     if (document.activeElement !== origTa && origTa.value !== origZh) origTa.value = origZh;
-    if (app.origZhOpen) autoResize(origTa);
 
     const zhTa = $('zh-inline-editor');
     if (document.activeElement !== zhTa && zhTa.value !== st.rev_zh) zhTa.value = st.rev_zh;
-    if (showZh) { renderZhDiffOnly(it); autoResize(zhTa); }
+    if (showZh) { renderReferencePanes(it, 'zh'); renderFinalPaneState(it, 'zh'); }
 
-    $('en-direct-card').hidden = !app.enEditOpen;
-    $('btn-toggle-en-edit').setAttribute('aria-pressed', String(app.enEditOpen));
     const enTa = $('en-inline-editor');
     if (document.activeElement !== enTa && enTa.value !== st.rev_en) enTa.value = st.rev_en;
-    if (showEn) { renderEnDiffOnly(it); if (app.enEditOpen) autoResize(enTa, 145); }
+    if (showEn) { renderReferencePanes(it, 'en'); renderFinalPaneState(it, 'en'); }
 
     const changes = it.changes || [];
     $('change-list').innerHTML = changes.length
@@ -640,7 +901,7 @@
           const m = CHG_LABEL[c.type] || CHG_LABEL.keep;
           return `<li><span class="chg-tag ${m.cls}">${m.text}</span><span>${escHtml(c.text)}</span></li>`;
         }).join('')
-      : `<li><span class="chg-tag chg-keep">原稿</span><span>直接在上方中文框中修改即可实时生成标红原稿与加粗新文，并自动加入待同步英文队列。</span></li>`;
+      : `<li><span class="chg-tag chg-keep">原稿</span><span>左看原稿、中看拟改、右栏直接定稿；悬停段落可一键「采用此段 →」。</span></li>`;
 
     const ev = $('evidence-box');
     if (it.evidenceNote) { ev.hidden = false; ev.textContent = `核验依据：${it.evidenceNote}`; }
@@ -664,11 +925,121 @@
     renderRevInspector();
   }
 
-  function jumpToRevisionItem(itemId) {
-    if (!getRevItem(itemId)) {
-      showToast(`未找到论文段落：${itemId}`);
-      return;
+  function flashFinalPane(langKey) {
+    const wrap = $(`${langKey}-pane-final-wrap`);
+    wrap.classList.remove('just-adopted');
+    void wrap.offsetWidth;
+    wrap.classList.add('just-adopted');
+    setTimeout(() => wrap.classList.remove('just-adopted'), 650);
+  }
+
+  function applyFinalDraft(langKey, newText, toastMsg, recordUndo = true) {
+    const it = getRevItem(app.activeId);
+    if (!it) return;
+    const isEn = langKey === 'en';
+    const st = getRevItemState(it.id);
+    const curText = isEn ? st.rev_en : st.rev_zh;
+    if (recordUndo && curText !== newText) pushUndo(langKey, it.id, curText);
+
+    $(`${langKey}-inline-editor`).value = newText;
+    if (isEn) {
+      const nextStatus = st.status === 'unchanged' && newText.trim() !== it.orig_en.trim() ? 'pending' : st.status;
+      queueRevSave(it.id, { rev_en: newText, zhNeedsEnSync: false, enSyncedAt: nowIso(), status: nextStatus });
+    } else {
+      const origZh = getEffectiveOrigZh(it);
+      const matchesAi = newText.trim() === it.rev_zh.trim();
+      const matchesOrig = newText.trim() === origZh.trim();
+      const needsSync = !matchesAi && !(matchesOrig && st.rev_en.trim() === it.orig_en.trim());
+      const nextStatus = matchesOrig && st.rev_en.trim() === it.orig_en.trim() ? 'unchanged' : (st.status === 'unchanged' ? 'pending' : st.status);
+      queueRevSave(it.id, { rev_zh: newText, zhNeedsEnSync: needsSync, zhEditedAt: nowIso(), status: nextStatus });
     }
+    renderFinalPaneState(it, langKey);
+    renderRevStats();
+    renderRevOutline();
+    flashFinalPane(langKey);
+    if (toastMsg) showToast(toastMsg);
+  }
+
+  function adoptParagraph(langKey, side, paraIdx) {
+    const it = getRevItem(app.activeId);
+    if (!it) return;
+    const isEn = langKey === 'en';
+    const srcParas = app.paraCache[langKey]?.[side] || [];
+    const chosen = srcParas[paraIdx];
+    if (chosen === undefined) return;
+
+    const st = getRevItemState(it.id);
+    const finalParas = splitParagraphs(isEn ? st.rev_en : st.rev_zh);
+    if (finalParas.length === srcParas.length) {
+      finalParas[paraIdx] = chosen;
+    } else {
+      const peerSide = side === 'orig' ? 'ai' : 'orig';
+      const peerText = (app.paraCache[langKey]?.[peerSide] || [])[paraIdx] || chosen;
+      const chosenSet = blockTokenSet(chosen, isEn);
+      const peerSet = blockTokenSet(peerText, isEn);
+      let bestIdx = -1;
+      let bestScore = 0.22;
+      for (let i = 0; i < finalParas.length; i++) {
+        const fs = blockTokenSet(finalParas[i], isEn);
+        const sc = Math.max(blockSim(chosen, chosenSet, finalParas[i], fs), blockSim(peerText, peerSet, finalParas[i], fs));
+        if (sc > bestScore) { bestScore = sc; bestIdx = i; }
+      }
+      if (bestIdx >= 0) finalParas[bestIdx] = chosen;
+      else finalParas.splice(Math.min(paraIdx, finalParas.length), 0, chosen);
+    }
+    if (app.finalMode[langKey] !== 'edit') app.finalMode[langKey] = 'edit';
+    const srcLabel = side === 'orig' ? '原稿' : 'AI 拟改';
+    applyFinalDraft(langKey, finalParas.join('\n\n'), `已将「${srcLabel}」第 ${paraIdx + 1} 段采用至最终定稿（可点撤销）`);
+  }
+
+  function wireSyncScroll(langKey) {
+    const origBox = $(`${langKey}-scroll-orig`);
+    const aiBox = $(`${langKey}-scroll-ai`);
+    const finalTa = $(`${langKey}-inline-editor`);
+    const finalWrap = $(`${langKey}-scroll-final`);
+    let activeLeader = null;
+    let releaseTimer = null;
+
+    function syncFrom(sourceEl) {
+      if (!app.syncScroll || app.revView === 'stacked' || app.revView === 'side') return;
+      if (activeLeader && activeLeader !== sourceEl) return;
+      activeLeader = sourceEl;
+      clearTimeout(releaseTimer);
+      releaseTimer = setTimeout(() => { activeLeader = null; }, 80);
+
+      const maxSrc = sourceEl.scrollHeight - sourceEl.clientHeight;
+      if (maxSrc <= 0) return;
+      const ratio = sourceEl.scrollTop / maxSrc;
+      const finalScroller = app.finalMode[langKey] === 'edit' ? finalTa : finalWrap;
+      for (const el of [origBox, aiBox, finalScroller]) {
+        if (!el || el === sourceEl || el.hidden) continue;
+        if (el === finalTa && document.activeElement === finalTa && sourceEl !== finalTa) continue;
+        const maxT = el.scrollHeight - el.clientHeight;
+        if (maxT > 0) el.scrollTop = Math.round(ratio * maxT);
+      }
+    }
+    [origBox, aiBox, finalTa, finalWrap].forEach((el) => el.addEventListener('scroll', () => syncFrom(el), { passive: true }));
+  }
+
+  function wirePeerHover(stageId) {
+    const stage = $(stageId);
+    let lastIdx = null;
+    stage.addEventListener('mouseover', (e) => {
+      const blk = e.target.closest('.para-block[data-para-side]');
+      const idx = blk ? blk.dataset.paraIdx : null;
+      if (idx === lastIdx) return;
+      if (lastIdx !== null) stage.querySelectorAll('.para-block.is-peer-hover').forEach((el) => el.classList.remove('is-peer-hover'));
+      lastIdx = idx;
+      if (idx !== null) stage.querySelectorAll(`.para-block[data-para-idx="${idx}"]`).forEach((el) => el.classList.add('is-peer-hover'));
+    });
+    stage.addEventListener('mouseleave', () => {
+      lastIdx = null;
+      stage.querySelectorAll('.para-block.is-peer-hover').forEach((el) => el.classList.remove('is-peer-hover'));
+    });
+  }
+
+  function jumpToRevisionItem(itemId) {
+    if (!getRevItem(itemId)) return showToast(`未找到论文段落：${itemId}`);
     app.activeSection = 'all';
     app.revFilter = 'all';
     app.revSearch = '';
@@ -677,48 +1048,257 @@
     updateSegment($('filter-segment'), 'filter', 'all');
     app.activeId = itemId;
     app.origZhOpen = false;
-    app.editorFirstForId = null;
     setAppMode('revision');
     $('inspector-scroll').scrollTop = 0;
     showToast(`已跳转至论文段落 ${getRevItem(itemId).code}`);
   }
 
   // =========================================================================
-  // REBUTTAL STUDIO DATA & RENDERING
+  // MULTI-PAPER PROJECT HUB & QUICK SWITCHER
   // =========================================================================
-  function rebLimit() {
-    return app.rebData?.project?.characterLimit || 1500;
+  async function refreshTexLiteCatalog(silent = true) {
+    if (!app.latex?.backends?.texlite?.configured) {
+      app.texliteProjects = [];
+      $('hub-tl-count').textContent = '0';
+      return;
+    }
+    try {
+      const res = await fetch('/api/latex/projects?backend=texlite', { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '读取失败');
+      app.texliteProjects = data.projects || [];
+      $('hub-tl-count').textContent = String(app.texliteProjects.length);
+      if (!$('project-popover').hidden) renderProjectPopover();
+      if ($('workspaces-dialog').open && app.hubTab === 'texlite') renderTexLiteHubList();
+    } catch (err) {
+      if (!silent) showToast(`读取 TexLite 项目失败：${err.message}`, 3600);
+    }
   }
 
-  function rebReviewers() {
-    return app.rebData?.reviewers || [];
+  async function switchWorkspaceById(wsId) {
+    const res = await fetch('/api/workspaces/switch', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: wsId }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) return showToast(data.error || '切换失败');
+    app.freshDismissed = false;
+    applyBootstrapPayload(data);
+    $('project-popover').hidden = true;
+    $('workspaces-dialog').close();
+    showToast(`已切换工作区：${data.manuscript?.brandName || ''} ✓`);
   }
 
-  function rebPoints() {
-    return app.rebData?.points || [];
+  function renderProjectPopover() {
+    const wsItems = app.workspaces?.items || [];
+    $('popover-ws-list').innerHTML = wsItems.length
+      ? wsItems.map((w) => `
+          <button type="button" class="popover-ws-item ${w.active ? 'is-active' : ''}" data-pop-ws="${escHtml(w.id)}">
+            <div class="popover-ws-meta">
+              <div class="popover-ws-title">${escHtml(w.name)}</div>
+              <div class="popover-ws-sub">${escHtml(w.venue || 'LaTeX')} · ${escHtml(w.backend || 'local')} · ${w.approvedCount || 0}/${w.itemCount || 0} 段</div>
+            </div>
+            <span class="status-pill ${w.active ? 'status-approved' : 'status-unchanged'}">${w.active ? '当前' : '打开'}</span>
+          </button>
+        `).join('')
+      : `<div class="muted" style="padding:6px 8px;">暂无论文工作区</div>`;
+
+    const tlConfigured = Boolean(app.latex?.backends?.texlite?.configured);
+    if (!tlConfigured) {
+      $('popover-tl-list').innerHTML = `<div class="muted" style="padding:6px 8px;">尚未配置 TexLite 连接，点下方设置即可接入。</div>`;
+      return;
+    }
+    if (!app.texliteProjects.length) {
+      $('popover-tl-list').innerHTML = `<div class="muted" style="padding:6px 8px;">正在读取或当前账号下无远端项目…</div>`;
+      return;
+    }
+    $('popover-tl-list').innerHTML = app.texliteProjects.map((p) => {
+      const existingWs = wsItems.find((w) => w.backend === 'texlite' && w.backendProjectId === p.id);
+      return `
+        <button type="button" class="popover-ws-item" data-pop-tl="${escHtml(p.id)}">
+          <div class="popover-ws-meta">
+            <div class="popover-ws-title">${escHtml(p.name)}</div>
+            <div class="popover-ws-sub">${escHtml(p.mainFile || 'main.tex')} · ${existingWs ? `已建区：${escHtml(existingWs.name)}` : '点击导入为工作区'}</div>
+          </div>
+          <span class="status-pill ${existingWs ? 'status-pushed' : 'status-pending'}">${existingWs ? '直达' : '导入'}</span>
+        </button>
+      `;
+    }).join('');
   }
 
-  function rebDraftFor(who) {
-    return app.rebState?.reviewerDrafts?.[who] || { zh: '', workspace: '', status: 'todo', updatedAt: '' };
+  function setHubTab(tab) {
+    app.hubTab = tab;
+    updateSegment($('ws-hub-tabs'), 'hubTab', tab);
+    for (const k of ['mine', 'texlite', 'local', 'connections']) {
+      $(`hub-pane-${k}`).hidden = k !== tab;
+    }
+    if (tab === 'mine') renderWorkspacesDialog();
+    else if (tab === 'texlite') {
+      renderTexLiteHubList();
+      if (!app.texliteProjects.length && app.latex?.backends?.texlite?.configured) refreshTexLiteCatalog(false);
+    } else if (tab === 'connections') {
+      renderConnectionsTab();
+    }
   }
 
-  function rebSummaryFor(who) {
-    return app.rebState?.summaries?.[who] || { en: '', zh: '', updatedAt: '', generatedAt: '', sourceSignature: '', lastJobId: '', history: [] };
+  function openProjectHub(tab = 'mine') {
+    $('project-popover').hidden = true;
+    app.renamingWsId = '';
+    $('ws-rename-box').hidden = true;
+    renderWorkspacesDialog();
+    renderConnectionsTab();
+    setHubTab(tab);
+    $('workspaces-dialog').showModal();
   }
+
+  function renderWorkspacesDialog() {
+    const items = app.workspaces?.items || [];
+    $('hub-mine-count').textContent = String(items.length);
+    const list = $('ws-list');
+    if (!items.length) {
+      list.innerHTML = `<div class="unchanged-banner">暂无论文工作区。可从上方切换到「TexLite 项目库」或「本地 .tex 导入」。</div>`;
+      return;
+    }
+    list.innerHTML = items.map((w) => {
+      const total = Math.max(1, w.itemCount || 1);
+      const pct = Math.min(100, Math.round(((w.approvedCount || 0) / total) * 100));
+      const tfLabel = (w.texFiles && w.texFiles.length > 1) ? `${w.texFile || 'main.tex'} 等 ${w.texFiles.length} 个文件` : (w.texFile || 'main.tex');
+      return `
+        <div class="ws-card ${w.active ? 'is-active' : ''}">
+          <div class="ws-card-info">
+            <div class="ws-card-title">
+              <span>${escHtml(w.name)}</span>
+              <span class="status-pill ${w.active ? 'status-approved' : 'status-unchanged'}">${w.active ? '当前打开' : escHtml(w.backend || 'local')}</span>
+              ${w.backendProject ? `<span class="skill-badge">${escHtml(w.backendProject)}</span>` : ''}
+            </div>
+            <div class="ws-card-sub">
+              <span>${escHtml(w.venue || 'LaTeX Manuscript')}</span>
+              <span>·</span>
+              <code>${escHtml(tfLabel)}</code>
+              <span>·</span>
+              <span>${w.itemCount || 0} 段落（已确认 ${w.approvedCount || 0}）</span>
+              <span>·</span>
+              <span>${w.reviewerCount || 0} 审稿人</span>
+            </div>
+            <div class="ws-card-prog"><div style="width:${pct}%"></div></div>
+          </div>
+          <div class="ws-card-actions">
+            ${w.active ? '' : `<button type="button" class="btn btn-sm btn-primary" data-ws-switch="${escHtml(w.id)}">打开</button>`}
+            <button type="button" class="btn btn-sm btn-subtle" data-ws-rename="${escHtml(w.id)}">重命名</button>
+            ${(!app.workspaces.singleMode && items.length > 1) ? `<button type="button" class="btn btn-sm btn-quiet" style="color:var(--al-red)" data-ws-del="${escHtml(w.id)}">移除</button>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderTexLiteHubList() {
+    const list = $('ws-tl-list');
+    const q = ($('ws-tl-search').value || '').trim().toLowerCase();
+    if (!app.latex?.backends?.texlite?.configured) {
+      list.innerHTML = `<div class="unchanged-banner">尚未连接 TexLite 服务。请点右上角「配置账号」填写地址与用户名密码。</div>`;
+      return;
+    }
+    const projs = app.texliteProjects.filter((p) => !q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q));
+    if (!projs.length) {
+      list.innerHTML = `<div class="unchanged-banner">${app.texliteProjects.length ? '没有匹配的 TexLite 项目。' : '当前 TexLite 账号下无项目，或请点击「刷新项目列表」。'}</div>`;
+      return;
+    }
+    list.innerHTML = projs.map((p) => {
+      const sel = app.tlSelectedProj?.id === p.id;
+      const existingWs = (app.workspaces?.items || []).find((w) => w.backend === 'texlite' && w.backendProjectId === p.id);
+      return `
+        <button type="button" class="tl-proj-card ${sel ? 'is-selected' : ''}" data-tl-pick="${escHtml(p.id)}">
+          <div class="tl-proj-name">
+            <span>${escHtml(p.name)}</span>
+            ${existingWs ? `<span class="status-pill status-pushed">已导入</span>` : `<span class="status-pill status-unchanged">远端</span>`}
+          </div>
+          <div class="tl-proj-sub">${escHtml(p.mainFile || 'main.tex')} · ${escHtml(p.id.slice(0, 12))}</div>
+        </button>
+      `;
+    }).join('');
+  }
+
+  async function selectTexLiteHubProject(proj) {
+    if (!proj) return;
+    app.tlSelectedProj = proj;
+    renderTexLiteHubList();
+    $('ws-tl-selected-title').textContent = proj.name;
+    $('ws-tl-name').value = proj.name;
+    if (!$('ws-tl-venue').value.trim()) $('ws-tl-venue').value = 'LaTeX Manuscript';
+    const sel = $('ws-tl-texfile');
+    sel.innerHTML = `<option value="${escHtml(proj.mainFile || 'main.tex')}">${escHtml(proj.mainFile || 'main.tex')} (正在拉取文件列表…)</option>`;
+    $('btn-ws-tl-import').disabled = false;
+    try {
+      const res = await fetch(`/api/latex/files?backend=texlite&projectRef=${encodeURIComponent(proj.id)}`);
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '读取文件失败');
+      const mainF = proj.mainFile || 'main.tex';
+      const texFiles = (data.texFiles && data.texFiles.length ? data.texFiles : [mainF]).slice();
+      texFiles.sort((a, b) => (a === mainF ? -1 : b === mainF ? 1 : a.localeCompare(b)));
+      sel.innerHTML = texFiles.map((f) => `<option value="${escHtml(f)}" ${f === mainF ? 'selected' : ''}>${escHtml(f)}</option>`).join('');
+    } catch (err) {
+      sel.innerHTML = `<option value="${escHtml(proj.mainFile || 'main.tex')}">${escHtml(proj.mainFile || 'main.tex')}</option>`;
+    }
+  }
+
+  function renderConnectionsTab() {
+    const tl = app.latex?.backends?.texlite || {};
+    const ol = app.latex?.backends?.overleaf || {};
+    $('conn-tl-badge').textContent = tl.configured ? `已连接 (${tl.username || 'ok'})` : '未配置';
+    $('conn-tl-badge').className = `status-pill ${tl.configured ? 'status-approved' : 'status-unchanged'}`;
+    if (tl.baseUrl && !$('cfg-tl-url').value) $('cfg-tl-url').value = tl.baseUrl;
+    if (tl.username && !$('cfg-tl-user').value) $('cfg-tl-user').value = tl.username;
+
+    $('conn-ol-badge').textContent = ol.configured ? '已配置' : '未配置';
+    $('conn-ol-badge').className = `status-pill ${ol.configured ? 'status-approved' : 'status-unchanged'}`;
+    if (ol.mcpUrl && !$('cfg-ol-url').value) $('cfg-ol-url').value = ol.mcpUrl;
+    $('btn-ws-ol-import').disabled = !ol.configured;
+    $('btn-ws-ol-files').disabled = !ol.configured;
+  }
+
+  function applyBootstrapPayload(data) {
+    app.workspaces = data.workspaces || app.workspaces;
+    app.manuscript = data.manuscript;
+    app.revState = data.revisionState;
+    app.pushHistory = data.pushHistory || [];
+    app.latex = data.latex || app.latex;
+    app.rebData = data.rebuttal?.data;
+    app.rebState = data.rebuttal?.state;
+    app.rebCaps = data.rebuttal?.capabilities || app.rebCaps;
+    app.skills = data.skills?.items || [];
+    app.activeSkills = data.skills?.active || [];
+    app.issues = data.issues || [];
+    app.bridge = data.bridge || { revisionStatus: {}, byRevision: {} };
+    app.undoStack = { zh: {}, en: {} };
+    const allItems = app.manuscript?.items || [];
+    const firstProp = allItems.find((x) => x.hasProposal) || allItems[0];
+    app.activeId = firstProp ? firstProp.id : '';
+    app.activeSection = 'all';
+    renderTopbarMeta();
+    const rebCount = (app.rebData?.reviewers || []).length;
+    const rb = $('rail-reb-badge');
+    rb.hidden = rebCount === 0;
+    rb.textContent = String(rebCount);
+    if (app.mode === 'revision') renderRevisionAll();
+    else renderRebuttalAll();
+  }
+
+  // =========================================================================
+  // REBUTTAL STUDIO
+  // =========================================================================
+  const rebLimit = () => app.rebData?.project?.characterLimit || 1500;
+  const rebReviewers = () => app.rebData?.reviewers || [];
+  const rebPoints = () => app.rebData?.points || [];
+  const rebDraftFor = (who) => app.rebState?.reviewerDrafts?.[who] || { zh: '', workspace: '', status: 'todo', updatedAt: '' };
+  const rebSummaryFor = (who) => app.rebState?.summaries?.[who] || { en: '', zh: '', updatedAt: '', generatedAt: '', sourceSignature: '', lastJobId: '', history: [] };
 
   function rebMaterialsFor(who) {
     const draft = rebDraftFor(who);
-    return rebPoints()
-      .filter((p) => p.reviewer === who)
-      .map((p, idx) => ({
-        id: p.id,
-        title: p.title,
-        section: p.section,
-        comment_en: p.original_en,
-        comment_zh: p.original_zh,
-        chinese_full: idx === 0 ? draft.zh : '',
-        revision: '',
-      }));
+    return rebPoints().filter((p) => p.reviewer === who).map((p, idx) => ({
+      id: p.id, title: p.title, section: p.section,
+      comment_en: p.original_en, comment_zh: p.original_zh,
+      chinese_full: idx === 0 ? draft.zh : '', revision: '',
+    }));
   }
 
   function rebSourceSignature(who) {
@@ -732,16 +1312,14 @@
     app.rebState.updatedAt = nowIso();
     setSaveStatus('busy', '正在保存…');
     clearTimeout(app.rebSaveTimer);
-    app.rebSaveTimer = setTimeout(flushRebSave, 450);
+    app.rebSaveTimer = setTimeout(flushRebSave, 420);
   }
 
   async function flushRebSave() {
     if (!app.rebState) return;
     try {
       const res = await fetch('/api/rebuttal/state', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(app.rebState),
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(app.rebState),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
@@ -811,13 +1389,10 @@
         const secCnt = pts.filter((x) => x.section === lastSec).length;
         heading = `<div class="reb-section-heading${lastSec === 'W' ? ' weakness' : ''}">${escHtml(REB_SECTIONS[lastSec] || lastSec)} (${secCnt})</div>`;
       }
-      const links = p.linkedRevisions || [];
-      const chipsHtml = links.map(renderBridgeChipHtml).join('');
+      const chipsHtml = (p.linkedRevisions || []).map(renderBridgeChipHtml).join('');
       return heading + `
         <article class="review-card${p.section === 'W' ? ' weakness' : ''}" data-point-id="${escHtml(p.id)}" aria-current="${p.id === app.rebState.activeId}" tabindex="0">
-          <div class="rc-top">
-            <span class="rc-id">${escHtml(p.id)}${p.section === 'W' ? ' · 不足 Weakness' : ''}</span>
-          </div>
+          <div class="rc-top"><span class="rc-id">${escHtml(p.id)}${p.section === 'W' ? ' · 不足 Weakness' : ''}</span></div>
           <h3 class="rc-title">${escHtml(p.title)}</h3>
           <div class="rc-copy-row">
             ${p.original_en ? `<button type="button" class="btn btn-sm btn-subtle" data-copy-pt="${escHtml(p.id)}" data-copy-lang="en">复制英文</button>` : ''}
@@ -826,10 +1401,7 @@
           </div>
           ${lang !== 'zh' && p.original_en ? `<p class="rc-en" lang="en">${escHtml(p.original_en)}</p>` : ''}
           ${lang !== 'en' && p.original_zh ? `<p class="rc-zh">${escHtml(p.original_zh)}</p>` : ''}
-          <div class="rc-bridge-row">
-            ${chipsHtml}
-            <button type="button" class="bridge-chip bridge-chip-add" data-link-point="${escHtml(p.id)}">＋ 关联论文段落</button>
-          </div>
+          <div class="rc-bridge-row">${chipsHtml}<button type="button" class="bridge-chip bridge-chip-add" data-link-point="${escHtml(p.id)}">＋ 关联论文段落</button></div>
         </article>
       `;
     }).join('');
@@ -863,28 +1435,16 @@
     $('reb-zh-count').textContent = `${charCount(draft.zh)} 字符`;
     $('reb-ws-count').textContent = `${charCount(draft.workspace)} 字符`;
 
-    // Unique linked revision paragraphs across this reviewer's comments
     const uniqueLinks = [...new Set(pts.flatMap((p) => p.linkedRevisions || []))];
     const sumBox = $('reb-linked-summary');
-    if (uniqueLinks.length) {
-      sumBox.hidden = false;
-      $('reb-linked-summary-chips').innerHTML = uniqueLinks.map(renderBridgeChipHtml).join('');
-    } else {
-      sumBox.hidden = true;
-    }
+    if (uniqueLinks.length) { sumBox.hidden = false; $('reb-linked-summary-chips').innerHTML = uniqueLinks.map(renderBridgeChipHtml).join(''); }
+    else sumBox.hidden = true;
 
-    // Legacy per-item reference
     $('reb-legacy-drafts').innerHTML = pts.map((p) => {
       const e = app.rebState.edits?.[p.id] || {};
-      const lines = [
-        e.zh ? `原中文最终版：\n${e.zh}` : '',
-        e.en ? `原英文草稿：\n${e.en}` : '',
-        p.route ? `回复思路：\n${p.route}` : '',
-        p.action ? `待核实：\n${p.action}` : '',
-      ].filter(Boolean).join('\n\n');
+      const lines = [e.zh ? `原中文最终版：\n${e.zh}` : '', e.en ? `原英文草稿：\n${e.en}` : '', p.route ? `回复思路：\n${p.route}` : '', p.action ? `待核实：\n${p.action}` : ''].filter(Boolean).join('\n\n');
       return `<details class="history-entry"><summary>${escHtml(p.id)} · ${escHtml(p.title)}</summary><p>${escHtml(lines || '暂无逐条旧草稿。')}</p></details>`;
     }).join('');
-
     if (isSummary) renderRebSummary();
   }
 
@@ -901,9 +1461,7 @@
     $('reb-export-summary').disabled = !enVal.trim() || over;
     $('reb-summary-zh-count').textContent = `${charCount($('reb-summary-zh').value)} 字符`;
     const fb = $('reb-limit-feedback');
-    fb.textContent = over
-      ? `超出 ${count - limit} 个字符，请精简后再复制或导出（绝不自动截断原文）。`
-      : `还可输入 ${limit - count} 个字符 · 空格、标点和换行全部计入。`;
+    fb.textContent = over ? `超出 ${count - limit} 个字符，请精简后再复制或导出（绝不自动截断原文）。` : `还可输入 ${limit - count} 个字符 · 空格、标点和换行全部计入。`;
     fb.classList.toggle('over-limit', over);
   }
 
@@ -930,30 +1488,18 @@
     const job = app.rebState.generationJobs?.[who];
     $('reb-generate-summary').disabled = Boolean(job) || !app.rebCaps.codex || !draft.zh.trim();
     $('reb-generate-summary').textContent = job ? 'Codex 正在整合…' : `Codex 整合翻译（≤${limit}字符）`;
-    $('reb-gen-status').textContent = job
-      ? (job.message || '正在后台运行 Codex 整理…')
-      : (app.rebCaps.codex ? '可一键调用本机 Codex 自动翻译并在超限时自动二次压缩。' : app.rebCaps.message);
+    $('reb-gen-status').textContent = job ? (job.message || '正在后台运行 Codex 整理…') : (app.rebCaps.codex ? '可一键调用本机 Codex 自动翻译并在超限时自动二次压缩。' : app.rebCaps.message);
 
     const hist = summ.history || [];
     $('reb-summary-history-list').innerHTML = hist.length
-      ? hist.map((h, i) => `
-          <details class="history-entry">
-            <summary>${escHtml(h.label || '历史稿')} · ${charCount(h.en)} 字符</summary>
-            <p lang="en">${escHtml(h.en)}</p>
-            <p>${escHtml(h.zh)}</p>
-            <button class="btn btn-sm btn-subtle" data-restore-sum="${i}">恢复采用这一版</button>
-          </details>
-        `).join('')
+      ? hist.map((h, i) => `<details class="history-entry"><summary>${escHtml(h.label || '历史稿')} · ${charCount(h.en)} 字符</summary><p lang="en">${escHtml(h.en)}</p><p>${escHtml(h.zh)}</p><button class="btn btn-sm btn-subtle" data-restore-sum="${i}">恢复采用这一版</button></details>`).join('')
       : `<div class="unchanged-banner">每次重新整理或覆盖前，旧版本会自动归档在这里（保留最近 20 版）。</div>`;
-
     renderRebSummaryCounts();
   }
 
   function renderRebuttalAll() {
     if (!app.rebData || !app.rebState) return;
-    if (!app.rebState.activeReviewer && rebReviewers().length) {
-      app.rebState.activeReviewer = rebReviewers()[0].id;
-    }
+    if (!app.rebState.activeReviewer && rebReviewers().length) app.rebState.activeReviewer = rebReviewers()[0].id;
     renderRebNav();
     renderRebLeft();
     renderRebEditor();
@@ -966,8 +1512,7 @@
     app.rebSearch = '';
     $('reb-search-input').value = '';
     setAppMode('rebuttal');
-    const card = $('reb-review-list').querySelector(`[data-point-id="${CSS.escape(pointId)}"]`);
-    card?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    $('reb-review-list').querySelector(`[data-point-id="${CSS.escape(pointId)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
   // =========================================================================
@@ -977,37 +1522,25 @@
     app.pickerBackend = app.latex.activeBackend || 'local';
     renderBackendCards();
     $('backend-dialog').showModal();
-    if (app.pickerBackend === 'texlite' && app.latex.backends?.texlite?.configured) {
-      await loadTexLiteProjects();
-    }
+    if (app.pickerBackend === 'texlite' && app.latex.backends?.texlite?.configured) await loadTexLiteProjects();
   }
 
   function renderBackendCards() {
     const bs = app.latex.backends || {};
     const order = [
       { key: 'texlite', title: 'TexLite', sub: '原生直连 · 实时 Yjs 刷新、在线编译、行内评论' },
-      { key: 'overleaf', title: 'Overleaf MCP', sub: '云端版本快照、Track Changes 与在线编译' },
+      { key: 'overleaf', title: 'Overleaf MCP', sub: '云端版本快照（严格校验）、Track Changes 与在线编译' },
       { key: 'local', title: 'Local TeX', sub: '100% 离线读写本地 .tex、自动快照与本地编译' },
     ];
     $('backend-cards').innerHTML = order.map((item) => {
       const info = bs[item.key] || {};
       const sel = app.pickerBackend === item.key;
-      const pill = info.configured
-        ? `<span class="status-pill status-approved">可用</span>`
-        : `<span class="status-pill status-unchanged">未配置</span>`;
-      return `
-        <button type="button" class="backend-card ${sel ? 'is-selected' : ''}" data-pick-backend="${item.key}">
-          <div class="bc-title"><span>${item.title}</span>${pill}</div>
-          <div class="bc-sub">${item.sub}</div>
-        </button>
-      `;
+      const pill = info.configured ? `<span class="status-pill status-approved">可用</span>` : `<span class="status-pill status-unchanged">未配置</span>`;
+      return `<button type="button" class="backend-card ${sel ? 'is-selected' : ''}" data-pick-backend="${item.key}"><div class="bc-title"><span>${item.title}</span>${pill}</div><div class="bc-sub">${item.sub}</div></button>`;
     }).join('');
-
     $('backend-project-picker').hidden = app.pickerBackend !== 'texlite';
     $('backend-local-picker').hidden = app.pickerBackend !== 'local';
-    if (app.pickerBackend === 'local') {
-      $('backend-local-path').value = bs.local?.mainFile || 'main.tex';
-    }
+    if (app.pickerBackend === 'local') $('backend-local-path').value = bs.local?.mainFile || 'main.tex';
   }
 
   async function loadTexLiteProjects() {
@@ -1019,13 +1552,8 @@
       if (!res.ok || !data.ok) throw new Error(data.error || '读取失败');
       const curId = app.latex.backends?.texlite?.activeProjectId || '';
       const projs = data.projects || [];
-      if (!projs.length) {
-        sel.innerHTML = `<option value="">（当前账号下无项目）</option>`;
-        return;
-      }
-      sel.innerHTML = projs.map((p) =>
-        `<option value="${escHtml(p.id)}" ${p.id === curId ? 'selected' : ''}>${escHtml(p.name)} (${escHtml(p.mainFile || 'main.tex')})</option>`
-      ).join('');
+      if (!projs.length) { sel.innerHTML = `<option value="">（当前账号下无项目）</option>`; return; }
+      sel.innerHTML = projs.map((p) => `<option value="${escHtml(p.id)}" ${p.id === curId ? 'selected' : ''}>${escHtml(p.name)} (${escHtml(p.mainFile || 'main.tex')})</option>`).join('');
     } catch (err) {
       sel.innerHTML = `<option value="">读取失败：${escHtml(err.message)}</option>`;
     }
@@ -1035,16 +1563,15 @@
     let projectRef = '';
     if (app.pickerBackend === 'texlite') projectRef = $('backend-project-select').value;
     else if (app.pickerBackend === 'local') projectRef = $('backend-local-path').value.trim();
-
     try {
       const res = await fetch('/api/latex/select', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ backend: app.pickerBackend, projectRef: projectRef || undefined }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || '切换失败');
       app.latex = data.status;
+      if (data.workspaces) app.workspaces = data.workspaces;
       renderTopbarMeta();
       $('backend-dialog').close();
       showToast(`已切换至 ${app.latex.current?.name || app.pickerBackend} ✓`);
@@ -1068,12 +1595,7 @@
       renderRevInspector();
       const drifted = Object.values(data.anchorStatus || {}).filter((v) => v === 'drifted').length;
       setSaveStatus('ok', 'LaTeX 已对齐');
-      showToast(
-        drifted === 0
-          ? `已从 ${data.backend} 同步 ${data.texFile}（${data.lineCount} 行），全部锚点对齐 ✓`
-          : `同步完成，但有 ${drifted} 处段落锚点在远端已变动，请核对`,
-        3600
-      );
+      showToast(drifted === 0 ? `已从 ${data.backend} 同步 ${data.texFile}（${data.lineCount} 行），全部锚点对齐 ✓` : `同步完成，有 ${drifted} 处段落锚点在远端已变动`, 3600);
     } catch (err) {
       setSaveStatus('error', '同步失败');
       showToast(`同步失败：${err.message}`, 4000);
@@ -1095,27 +1617,16 @@
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || '拉取评论失败');
       const list = data.comments || [];
-      if (!list.length) {
-        $('comments-body').innerHTML = `<div class="unchanged-banner">当前项目中暂无行内审阅评论。</div>`;
-        return;
-      }
+      if (!list.length) { $('comments-body').innerHTML = `<div class="unchanged-banner">当前项目中暂无行内审阅评论。</div>`; return; }
       $('comments-body').innerHTML = list.map((c) => {
         const cid = c.id || c.commentId || '';
-        const replies = (c.replies || []).map((r) =>
-          `<div><strong>${escHtml(r.author || r.username || 'Reply')}</strong>: ${escHtml(r.content || r.text || '')}</div>`
-        ).join('');
+        const replies = (c.replies || []).map((r) => `<div><strong>${escHtml(r.author || r.username || 'Reply')}</strong>: ${escHtml(r.content || r.text || '')}</div>`).join('');
         return `
           <div class="comment-card" data-cid="${escHtml(cid)}">
-            <div class="comment-meta">
-              <span><strong>${escHtml(c.author || c.username || 'Reviewer')}</strong> · <code>${escHtml(c.filePath || 'main.tex')}</code>${c.line ? ` L${c.line}` : ''}</span>
-              <span>${escHtml(c.createdAt || '')}</span>
-            </div>
+            <div class="comment-meta"><span><strong>${escHtml(c.author || c.username || 'Reviewer')}</strong> · <code>${escHtml(c.filePath || 'main.tex')}</code>${c.line ? ` L${c.line}` : ''}</span><span>${escHtml(c.createdAt || '')}</span></div>
             <div class="comment-text">${escHtml(c.content || c.text || '')}</div>
             ${replies ? `<div class="comment-replies">${replies}</div>` : ''}
-            <div class="comment-reply-row">
-              <input type="text" placeholder="输入回复内容…" data-reply-input="${escHtml(cid)}">
-              <button class="btn btn-sm btn-primary" data-reply-send="${escHtml(cid)}">回复</button>
-            </div>
+            <div class="comment-reply-row"><input type="text" placeholder="输入回复内容…" data-reply-input="${escHtml(cid)}"><button class="btn btn-sm btn-primary" data-reply-send="${escHtml(cid)}">回复</button></div>
           </div>
         `;
       }).join('');
@@ -1130,6 +1641,8 @@
     $('push-target-backend').textContent = cur.activeProjectName ? `${cur.name} · ${cur.activeProjectName}` : (cur.name || app.latex.activeBackend);
     $('push-tex-file').textContent = app.manuscript?.texFile || 'main.tex';
     $('opt-track-row').hidden = !cur.supportsTrackChanges;
+    $('opt-skip-snap-row').hidden = app.latex.activeBackend !== 'overleaf';
+    $('opt-allow-skip-snapshot').checked = false;
     $('push-step-config').hidden = false;
     $('push-step-running').hidden = true;
     $('push-step-result').hidden = true;
@@ -1145,15 +1658,7 @@
       checklist.innerHTML = candidates.map((it) => {
         const st = getRevItemState(it.id);
         const warn = st.zhNeedsEnSync ? `<span class="push-warn-tag">⚠ 中文待译</span>` : '';
-        return `
-          <label class="push-check-row">
-            <input type="checkbox" value="${escHtml(it.id)}" ${st.zhNeedsEnSync ? '' : 'checked'}>
-            <span class="push-check-code">${escHtml(it.code)}</span>
-            <span class="push-check-title">${escHtml(it.title)}</span>
-            ${warn}
-            <span class="push-check-line">${escHtml(it.lineRange)}</span>
-          </label>
-        `;
+        return `<label class="push-check-row"><input type="checkbox" value="${escHtml(it.id)}" ${st.zhNeedsEnSync ? '' : 'checked'}><span class="push-check-code">${escHtml(it.code)}</span><span class="push-check-title">${escHtml(it.title)}</span>${warn}<span class="push-check-line">${escHtml(it.lineRange)}</span></label>`;
       }).join('');
       updatePushSummary();
     }
@@ -1179,13 +1684,13 @@
 
     try {
       const res = await fetch('/api/latex/push', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           itemIds: ids,
           trackChanges: $('opt-track-changes').checked,
           compile: $('opt-do-compile').checked,
           versionComment: $('opt-version-comment').value.trim(),
+          allowSkipSnapshot: $('opt-allow-skip-snapshot').checked,
         }),
       });
       const data = await res.json();
@@ -1217,10 +1722,7 @@
     } catch (err) {
       $('push-step-running').hidden = true;
       $('push-step-result').hidden = false;
-      $('push-step-result').innerHTML = `
-        <div class="result-banner err"><strong>推送中止</strong><br>${escHtml(err.message)}</div>
-        <div class="result-actions"><button class="btn btn-primary" data-close="push-dialog">关闭</button></div>
-      `;
+      $('push-step-result').innerHTML = `<div class="result-banner err"><strong>推送中止</strong><br>${escHtml(err.message)}</div><div class="result-actions"><button class="btn btn-primary" data-close="push-dialog">关闭</button></div>`;
     }
   }
 
@@ -1243,10 +1745,7 @@
   }
 
   function openPdfModal() {
-    if (!app.latex.hasCachedPdf) {
-      compileOnlyAndPreview(true);
-      return;
-    }
+    if (!app.latex.hasCachedPdf) { compileOnlyAndPreview(true); return; }
     const c = app.revState.lastCompile;
     $('pdf-dialog-title').textContent = c?.pages ? `最新编译预览（${c.pages} 页 · ${c.errorCount || 0} 报错）` : '最新编译结果预览';
     $('pdf-frame').src = `/api/latex/pdf?t=${Date.now()}`;
@@ -1257,33 +1756,21 @@
   }
 
   // =========================================================================
-  // SKILLS REGISTRY, USAGE ISSUES, MCP GUIDE, LINK DIALOG
+  // SKILLS / ISSUES / MCP / BRIDGE / MATERIALS
   // =========================================================================
   function renderSkillsDialog() {
     const list = $('skills-list');
-    if (!app.skills.length) {
-      list.innerHTML = `<div class="unchanged-banner">未发现 Skill。可在下方添加自定义 Skill。</div>`;
-      return;
-    }
+    if (!app.skills.length) { list.innerHTML = `<div class="unchanged-banner">未发现 Skill。可在下方添加自定义 Skill。</div>`; return; }
     list.innerHTML = app.skills.map((sk) => {
       const checked = app.activeSkills.includes(sk.name);
       const srcLabel = sk.source === 'custom' ? '自定义' : (sk.source === 'bundled' ? '内置' : '自动发现');
-      const rulesHtml = (sk.rulesPreview || []).length
-        ? `<ul class="skill-rules">${sk.rulesPreview.map((r) => `<li>${escHtml(r)}</li>`).join('')}</ul>`
-        : '';
-      const delBtn = sk.editable
-        ? `<button type="button" class="btn btn-sm btn-quiet" data-del-skill="${escHtml(sk.name)}" style="color:var(--al-red)">删除</button>`
-        : '';
+      const rulesHtml = (sk.rulesPreview || []).length ? `<ul class="skill-rules">${sk.rulesPreview.map((r) => `<li>${escHtml(r)}</li>`).join('')}</ul>` : '';
+      const delBtn = sk.editable ? `<button type="button" class="btn btn-sm btn-quiet" data-del-skill="${escHtml(sk.name)}" style="color:var(--al-red)">删除</button>` : '';
       return `
         <label class="skill-card ${checked ? 'is-active' : ''}">
           <input type="checkbox" value="${escHtml(sk.name)}" ${checked ? 'checked' : ''}>
           <div class="skill-card-body">
-            <div class="skill-card-top">
-              <span class="skill-name">${escHtml(sk.name)}</span>
-              <span class="skill-badge ${sk.source === 'custom' ? 'custom' : ''}">${srcLabel}</span>
-              <span class="skill-badge">${escHtml(sk.scope || 'both')}</span>
-              ${delBtn}
-            </div>
+            <div class="skill-card-top"><span class="skill-name">${escHtml(sk.name)}</span><span class="skill-badge ${sk.source === 'custom' ? 'custom' : ''}">${srcLabel}</span><span class="skill-badge">${escHtml(sk.scope || 'both')}</span>${delBtn}</div>
             <div class="skill-desc">${escHtml(sk.description)}</div>
             ${rulesHtml}
           </div>
@@ -1294,11 +1781,7 @@
 
   async function saveActiveSkills() {
     const selected = [...$('skills-list').querySelectorAll('input[type="checkbox"]:checked')].map((x) => x.value);
-    const res = await fetch('/api/skills/active', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ skills: selected }),
-    });
+    const res = await fetch('/api/skills/active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ skills: selected }) });
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
     app.skills = data.items || app.skills;
@@ -1314,11 +1797,7 @@
     if (taskType === 'revision') body.itemId = app.activeId;
     else if (taskType === 'rebuttal') body.reviewerId = app.rebState.activeReviewer;
     try {
-      const res = await fetch('/api/skills/compose', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+      const res = await fetch('/api/skills/compose', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || '生成失败');
       await copyToClipboard(data.prompt, `已复制提示词（含 ${data.activeSkills.length} 个 Active Skills，${data.charCount} 字符）✓`);
@@ -1329,24 +1808,16 @@
 
   function renderIssuesDialog() {
     $('iss-mode').value = app.mode;
-    const ctx = app.mode === 'revision'
+    $('iss-context').value = app.mode === 'revision'
       ? `Revision · ${app.activeId} (${getRevItem(app.activeId)?.code || ''})`
       : `Rebuttal · ${app.rebState?.activeReviewer || ''} / ${app.rebState?.activeId || ''}`;
-    $('iss-context').value = ctx;
     const list = $('issues-list');
-    if (!app.issues.length) {
-      list.innerHTML = `<div class="unchanged-banner">尚未记录使用问题。遇到任何交互或工作流不便时，随时花 5 秒记在这里。</div>`;
-      return;
-    }
+    if (!app.issues.length) { list.innerHTML = `<div class="unchanged-banner">尚未记录使用问题。遇到任何交互不便可记在这里。</div>`; return; }
     list.innerHTML = app.issues.map((iss) => `
       <div class="issue-card ${iss.status === 'resolved' ? 'resolved' : ''}">
         <div class="issue-meta">
           <span><strong>${escHtml(iss.id)}</strong> · ${escHtml(iss.title)}</span>
-          <span>
-            <span class="sev-pill sev-${escHtml(iss.severity)}">${escHtml(iss.severity)}</span>
-            <span class="skill-badge">${escHtml(iss.mode)}</span>
-            <button type="button" class="btn btn-sm btn-quiet" data-toggle-issue="${escHtml(iss.id)}" data-next-st="${iss.status === 'resolved' ? 'open' : 'resolved'}">${iss.status === 'resolved' ? '重开' : '标为已解决'}</button>
-          </span>
+          <span><span class="sev-pill sev-${escHtml(iss.severity)}">${escHtml(iss.severity)}</span> <span class="skill-badge">${escHtml(iss.mode)}</span> <button type="button" class="btn btn-sm btn-quiet" data-toggle-issue="${escHtml(iss.id)}" data-next-st="${iss.status === 'resolved' ? 'open' : 'resolved'}">${iss.status === 'resolved' ? '重开' : '标为已解决'}</button></span>
         </div>
         <div class="muted" style="margin-bottom:4px">上下文：${escHtml(iss.context || '-')} · ${escHtml(iss.localTime || iss.createdAt)}</div>
         ${iss.notes ? `<div class="issue-notes">${escHtml(iss.notes)}</div>` : ''}
@@ -1361,27 +1832,11 @@
       const data = await res.json();
       const url = data.endpoint || `${location.origin}/mcp`;
       $('mcp-endpoint-url').textContent = url;
-      $('mcp-http-snippet').textContent = JSON.stringify({
-        mcpServers: {
-          'paper-workbench': { url },
-        },
-      }, null, 2);
-      $('mcp-stdio-snippet').textContent = JSON.stringify({
-        mcpServers: {
-          'paper-workbench': {
-            command: 'python',
-            args: ['mcp_stdio.py', '--url', url],
-          },
-        },
-      }, null, 2);
+      $('mcp-http-snippet').textContent = JSON.stringify({ mcpServers: { 'paper-workbench': { url } } }, null, 2);
+      $('mcp-stdio-snippet').textContent = JSON.stringify({ mcpServers: { 'paper-workbench': { command: 'python', args: ['mcp_stdio.py', '--url', url] } } }, null, 2);
       const tools = data.tools || [];
       $('mcp-tools-count').textContent = `共 ${tools.length} 个工具`;
-      $('mcp-tools-grid').innerHTML = tools.map((t) => `
-        <div class="mcp-tool-item">
-          <div class="mcp-tool-name">${escHtml(t.name)}</div>
-          <div class="mcp-tool-desc">${escHtml(t.description)}</div>
-        </div>
-      `).join('');
+      $('mcp-tools-grid').innerHTML = tools.map((t) => `<div class="mcp-tool-item"><div class="mcp-tool-name">${escHtml(t.name)}</div><div class="mcp-tool-desc">${escHtml(t.description)}</div></div>`).join('');
     } catch (err) {
       showToast(`读取 MCP 信息失败：${err.message}`);
     }
@@ -1396,21 +1851,11 @@
     $('link-rev-checklist').innerHTML = (app.manuscript?.items || []).map((it) => {
       const st = getRevItemState(it.id);
       const meta = REV_STATUS_META[st.status] || REV_STATUS_META.unchanged;
-      return `
-        <label class="push-check-row">
-          <input type="checkbox" value="${escHtml(it.id)}" ${curLinks.has(it.id) ? 'checked' : ''}>
-          <span class="push-check-code">${escHtml(it.code)}</span>
-          <span class="push-check-title">${escHtml(it.title)}</span>
-          <span class="status-pill ${meta.cls}">${escHtml(meta.label)}</span>
-        </label>
-      `;
+      return `<label class="push-check-row"><input type="checkbox" value="${escHtml(it.id)}" ${curLinks.has(it.id) ? 'checked' : ''}><span class="push-check-code">${escHtml(it.code)}</span><span class="push-check-title">${escHtml(it.title)}</span><span class="status-pill ${meta.cls}">${escHtml(meta.label)}</span></label>`;
     }).join('');
     $('link-rev-dialog').showModal();
   }
 
-  // =========================================================================
-  // REBUTTAL MATERIALS & CODEX JOBS
-  // =========================================================================
   function openRebMaterialsDialog() {
     $('reb-project-title').value = app.rebData.project.title || '';
     $('reb-project-limit').value = rebLimit();
@@ -1423,8 +1868,7 @@
 
   function fillRebMaterialOptions() {
     const who = $('reb-mat-reviewer').value;
-    const isNew = who === '__new__';
-    $('reb-new-reviewer-fields').hidden = !isNew;
+    $('reb-new-reviewer-fields').hidden = who !== '__new__';
     let n = 1;
     while (rebReviewers().some((r) => r.id === `R${n}`)) n++;
     $('reb-new-rev-id').value = `R${n}`;
@@ -1446,8 +1890,7 @@
 
   async function saveRebProjectToServer(projectObj, nextState) {
     const res = await fetch('/api/rebuttal/project', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ project: projectObj, state: nextState || app.rebState }),
     });
     const data = await res.json();
@@ -1461,10 +1904,7 @@
   async function startCodexConsolidation() {
     const who = app.rebState.summaryReviewer || app.rebState.activeReviewer;
     const materials = rebMaterialsFor(who);
-    if (!materials.some((m) => m.chinese_full.trim())) {
-      showToast('请先在「最终版」中填写这位审稿人的中文回应。');
-      return;
-    }
+    if (!materials.some((m) => m.chinese_full.trim())) return showToast('请先在「最终版」中填写这位审稿人的中文回应。');
     const id = crypto.randomUUID().replace(/-/g, '');
     const sig = rebSourceSignature(who);
     app.rebState.generationJobs = app.rebState.generationJobs || {};
@@ -1472,16 +1912,14 @@
     renderRebSummary();
     try {
       const res = await fetch('/api/rebuttal/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jobId: id, sourceSha256: app.rebData.source_sha256, reviewer: who, limit: rebLimit(), sourceSignature: sig, materials }),
       });
       const data = await res.json();
       if (!res.ok) {
         delete app.rebState.generationJobs[who];
         renderRebSummary();
-        showToast(data.message || data.error || '无法启动 Codex 整理', 3800);
-        return;
+        return showToast(data.message || data.error || '无法启动 Codex 整理', 3800);
       }
       pollCodexJob(who, id);
     } catch (err) {
@@ -1505,47 +1943,338 @@
           if (old.en || old.zh) history.unshift({ en: old.en, zh: old.zh, updatedAt: old.updatedAt, sourceSignature: old.sourceSignature, label: 'Codex 更新前的整合稿' });
           const stamp = job.finishedAt || nowIso();
           app.rebState.summaries[who] = {
-            en: job.result.english,
-            zh: job.result.chinese,
-            updatedAt: stamp,
-            generatedAt: stamp,
-            sourceSignature: job.sourceSignature || '',
-            lastJobId: id,
-            history: history.slice(0, 20),
+            en: job.result.english, zh: job.result.chinese, updatedAt: stamp, generatedAt: stamp,
+            sourceSignature: job.sourceSignature || '', lastJobId: id, history: history.slice(0, 20),
           };
           delete app.rebState.generationJobs[who];
-          queueRebSave();
-          renderRebSummary();
+          queueRebSave(); renderRebSummary();
           showToast(`${who} 整合完成：${charCount(job.result.english)} / ${rebLimit()} 字符 ✓`, 3400);
           return;
         }
-        if (job.status === 'failed') {
-          delete app.rebState.generationJobs[who];
-          renderRebSummary();
-          showToast(job.message || 'Codex 整理失败', 4000);
-          return;
-        }
+        if (job.status === 'failed') { delete app.rebState.generationJobs[who]; renderRebSummary(); showToast(job.message || 'Codex 整理失败', 4000); return; }
         app.rebState.generationJobs[who].message = job.message;
         renderRebSummary();
         await new Promise((r) => setTimeout(r, 1800));
       }
-    } finally {
-      app.rebPollingJobs.delete(id);
-    }
+    } finally { app.rebPollingJobs.delete(id); }
   }
 
   // =========================================================================
   // EVENT WIRING
   // =========================================================================
   function wireEvents() {
-    // Topbar Mode Switcher
+    // Activity Rail & Shell
+    $('btn-rail-collapse').addEventListener('click', () => {
+      app.railCollapsed = !app.railCollapsed;
+      savePref('pw:railCollapsed', app.railCollapsed ? '1' : '0');
+      applyShellState();
+    });
+    $('btn-toggle-sidebar').addEventListener('click', () => {
+      app.sidebarCollapsed = !app.sidebarCollapsed;
+      savePref('pw:sidebarCollapsed', app.sidebarCollapsed ? '1' : '0');
+      applyShellState();
+    });
     $('mode-switcher').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-app-mode]');
       if (btn) setAppMode(btn.dataset.appMode);
     });
 
-    // Global Topbar Modals
+    // Workspaces & Project Hub + Topbar Quick Switcher
+    $('btn-workspaces').addEventListener('click', () => openProjectHub('mine'));
+    $('btn-rail-workspaces').addEventListener('click', () => openProjectHub('mine'));
+    $('act-import-tex').addEventListener('click', () => openProjectHub('local'));
+
+    $('btn-topbar-project').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const pop = $('project-popover');
+      const willOpen = pop.hidden;
+      $('more-menu').hidden = true;
+      $('reb-backup-menu').hidden = true;
+      if (willOpen) {
+        renderProjectPopover();
+        if (!app.texliteProjects.length && app.latex?.backends?.texlite?.configured) refreshTexLiteCatalog(true);
+      }
+      pop.hidden = !willOpen;
+      $('btn-topbar-project').setAttribute('aria-expanded', String(willOpen));
+    });
+    $('project-popover').addEventListener('click', (e) => e.stopPropagation());
+    $('pop-open-hub').addEventListener('click', () => openProjectHub('mine'));
+    $('pop-refresh-tl').addEventListener('click', () => refreshTexLiteCatalog(false));
+    $('pop-import-local').addEventListener('click', () => openProjectHub('local'));
+    $('pop-config-conn').addEventListener('click', () => openProjectHub('connections'));
+
+    $('popover-ws-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-pop-ws]');
+      if (btn) switchWorkspaceById(btn.dataset.popWs);
+    });
+    $('popover-tl-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-pop-tl]');
+      if (!btn) return;
+      const pid = btn.dataset.popTl;
+      const existing = (app.workspaces?.items || []).find((w) => w.backend === 'texlite' && w.backendProjectId === pid);
+      if (existing) {
+        switchWorkspaceById(existing.id);
+        return;
+      }
+      const proj = app.texliteProjects.find((p) => p.id === pid);
+      openProjectHub('texlite');
+      if (proj) selectTexLiteHubProject(proj);
+    });
+
+    $('ws-hub-tabs').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-hub-tab]');
+      if (btn) setHubTab(btn.dataset.hubTab);
+    });
+    $('btn-ws-tl-go-conn').addEventListener('click', () => setHubTab('connections'));
+    $('btn-ws-tl-refresh').addEventListener('click', () => refreshTexLiteCatalog(false));
+    $('ws-tl-search').addEventListener('input', renderTexLiteHubList);
+    $('ws-tl-list').addEventListener('click', (e) => {
+      const card = e.target.closest('[data-tl-pick]');
+      if (!card) return;
+      const proj = app.texliteProjects.find((p) => p.id === card.dataset.tlPick);
+      if (proj) selectTexLiteHubProject(proj);
+    });
+
+    $('btn-ws-tl-import').addEventListener('click', async () => {
+      if (!app.tlSelectedProj) return showToast('请先在左侧选择一篇 TexLite 论文');
+      const name = $('ws-tl-name').value.trim() || app.tlSelectedProj.name;
+      const btn = $('btn-ws-tl-import');
+      btn.disabled = true;
+      btn.textContent = '正在拉取并解析…';
+      try {
+        const res = await fetch('/api/workspaces/create', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            venue: $('ws-tl-venue').value.trim() || 'LaTeX Manuscript',
+            backend: 'texlite',
+            projectRef: app.tlSelectedProj.id,
+            texFile: $('ws-tl-texfile').value || app.tlSelectedProj.mainFile || 'main.tex',
+            recursive: $('ws-tl-recursive').checked,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '导入失败');
+        app.freshDismissed = false;
+        applyBootstrapPayload(data);
+        $('workspaces-dialog').close();
+        showToast(`已从 TexLite 导入「${name}」（${data.manuscript?.items?.length || 0} 个段落）✓`, 3600);
+      } catch (err) {
+        showToast(`导入失败：${err.message}`, 4000);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '导入并打开此论文';
+      }
+    });
+
+    $('btn-save-tl-cfg').addEventListener('click', async () => {
+      const btn = $('btn-save-tl-cfg');
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/latex/configure', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            backend: 'texlite',
+            url: $('cfg-tl-url').value.trim(),
+            username: $('cfg-tl-user').value.trim(),
+            password: $('cfg-tl-pass').value,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '连接失败');
+        $('cfg-tl-pass').value = '';
+        app.latex = data.status || app.latex;
+        app.texliteProjects = data.projects || [];
+        $('hub-tl-count').textContent = String(app.texliteProjects.length);
+        renderTopbarMeta();
+        renderConnectionsTab();
+        showToast(`TexLite 连接成功，发现 ${app.texliteProjects.length} 个项目 ✓`, 3500);
+      } catch (err) {
+        showToast(`TexLite 配置失败：${err.message}`, 4200);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $('btn-save-ol-cfg').addEventListener('click', async () => {
+      const btn = $('btn-save-ol-cfg');
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/latex/configure', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            backend: 'overleaf',
+            mcpUrl: $('cfg-ol-url').value.trim(),
+            token: $('cfg-ol-token').value,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '验证失败');
+        $('cfg-ol-token').value = '';
+        app.latex = data.status || app.latex;
+        const texFiles = (data.files || []).filter((f) => f.toLowerCase().endsWith('.tex'));
+        if (texFiles.length) {
+          $('ws-ol-texfile').innerHTML = texFiles.map((f) => `<option value="${escHtml(f)}">${escHtml(f)}</option>`).join('');
+        }
+        renderTopbarMeta();
+        renderConnectionsTab();
+        showToast(`Overleaf MCP 验证成功（${texFiles.length} 个 .tex 文件）✓`, 3500);
+      } catch (err) {
+        showToast(`Overleaf 配置失败：${err.message}`, 4200);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $('btn-ws-ol-files').addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/latex/files?backend=overleaf');
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '读取失败');
+        const texFiles = data.texFiles?.length ? data.texFiles : ['main.tex'];
+        $('ws-ol-texfile').innerHTML = texFiles.map((f) => `<option value="${escHtml(f)}">${escHtml(f)}</option>`).join('');
+        showToast(`已拉取 ${texFiles.length} 个 .tex 文件 ✓`);
+      } catch (err) {
+        showToast(`读取 Overleaf 文件失败：${err.message}`, 3600);
+      }
+    });
+
+    $('btn-ws-ol-import').addEventListener('click', async () => {
+      const name = $('ws-ol-name').value.trim() || 'Overleaf Paper';
+      const btn = $('btn-ws-ol-import');
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/workspaces/create', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            venue: $('ws-ol-venue').value.trim() || 'LaTeX Manuscript',
+            backend: 'overleaf',
+            texFile: $('ws-ol-texfile').value || 'main.tex',
+            recursive: true,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '导入失败');
+        app.freshDismissed = false;
+        applyBootstrapPayload(data);
+        $('workspaces-dialog').close();
+        showToast(`已从 Overleaf 导入「${name}」✓`);
+      } catch (err) {
+        showToast(`导入失败：${err.message}`, 3800);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $('btn-ws-pick-tex').addEventListener('click', async () => {
+      const r = await callDesktopHost('pickTexFile');
+      if (r.ok && r.path) {
+        $('ws-new-tex-path').value = r.path;
+        if (!$('ws-new-name').value.trim()) {
+          const parts = r.path.replace(/\\/g, '/').split('/');
+          $('ws-new-name').value = parts.length >= 2 ? parts[parts.length - 2] : 'MyPaper';
+        }
+      } else if (r.unsupported) {
+        showToast('提示：在桌面客户端内可弹出系统文件选择器；浏览器模式下请直接粘贴本机 .tex 路径', 3600);
+      }
+    });
+    $('btn-backend-pick-local').addEventListener('click', async () => {
+      const r = await callDesktopHost('pickTexFile');
+      if (r.ok && r.path) $('backend-local-path').value = r.path;
+      else if (r.unsupported) showToast('请直接输入本地 .tex 路径或目录', 2600);
+    });
+
+    $('btn-ws-create').addEventListener('click', async () => {
+      const name = $('ws-new-name').value.trim();
+      if (!name) return showToast('请输入论文名称');
+      try {
+        const res = await fetch('/api/workspaces/create', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            venue: $('ws-new-venue').value.trim() || 'LaTeX Manuscript',
+            texPath: $('ws-new-tex-path').value.trim() || null,
+            granularity: $('ws-new-granularity').value,
+            recursive: $('ws-new-recursive').checked,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '创建失败');
+        $('ws-new-name').value = ''; $('ws-new-tex-path').value = '';
+        app.freshDismissed = false;
+        applyBootstrapPayload(data);
+        renderWorkspacesDialog();
+        $('workspaces-dialog').close();
+        showToast(`已创建并打开工作区：${name} ✓`);
+      } catch (err) {
+        showToast(`创建失败：${err.message}`, 3800);
+      }
+    });
+
+    $('btn-ws-rename-cancel').addEventListener('click', () => { app.renamingWsId = ''; $('ws-rename-box').hidden = true; });
+    $('btn-ws-rename-save').addEventListener('click', async () => {
+      if (!app.renamingWsId) return;
+      try {
+        const res = await fetch('/api/workspaces/rename', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: app.renamingWsId,
+            name: $('ws-edit-name').value.trim(),
+            venue: $('ws-edit-venue').value.trim(),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '重命名失败');
+        app.workspaces = data.workspaces;
+        if (app.workspaces.activeId === app.renamingWsId && app.manuscript) {
+          app.manuscript.brandName = $('ws-edit-name').value.trim() || app.manuscript.brandName;
+          app.manuscript.targetVenue = $('ws-edit-venue').value.trim() || app.manuscript.targetVenue;
+        }
+        app.renamingWsId = '';
+        $('ws-rename-box').hidden = true;
+        renderTopbarMeta();
+        renderWorkspacesDialog();
+        showToast('已保存工作区名称 ✓');
+      } catch (err) {
+        showToast(err.message, 3400);
+      }
+    });
+
+    $('ws-list').addEventListener('click', async (e) => {
+      const sw = e.target.closest('[data-ws-switch]');
+      if (sw) { switchWorkspaceById(sw.dataset.wsSwitch); return; }
+      const rn = e.target.closest('[data-ws-rename]');
+      if (rn) {
+        const w = (app.workspaces?.items || []).find((x) => x.id === rn.dataset.wsRename);
+        if (w) {
+          app.renamingWsId = w.id;
+          $('ws-edit-name').value = w.name || '';
+          $('ws-edit-venue').value = w.venue || '';
+          $('ws-rename-box').hidden = false;
+          $('ws-edit-name').focus();
+        }
+        return;
+      }
+      const del = e.target.closest('[data-ws-del]');
+      if (del) {
+        const res = await fetch('/api/workspaces/delete', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: del.dataset.wsDel, removeFiles: false }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) return showToast(data.error || '移除失败');
+        applyBootstrapPayload(data);
+        renderWorkspacesDialog();
+        showToast('已从工作区列表移除（磁盘文件夹保留）');
+      }
+    });
+
+    $('btn-fresh-dismiss').addEventListener('click', () => { app.freshDismissed = true; $('rev-fresh-callout').hidden = true; });
+    $('btn-fresh-mcp-prompt').addEventListener('click', () => copyComposedSkillPrompt('revision'));
+
+    // Backend Switcher
     $('btn-backend-pill').addEventListener('click', openBackendDialog);
+    $('backend-status-pill').addEventListener('click', openBackendDialog);
     $('act-backend-switch').addEventListener('click', openBackendDialog);
     $('backend-cards').addEventListener('click', async (e) => {
       const card = e.target.closest('[data-pick-backend]');
@@ -1556,6 +2285,15 @@
     });
     $('btn-refresh-projects').addEventListener('click', loadTexLiteProjects);
     $('btn-apply-backend').addEventListener('click', applyBackendSelection);
+
+    // External link helper for WebView2
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest('a[target="_blank"]');
+      if (a && a.href && hasDesktopHost() && a.href.startsWith('http')) {
+        e.preventDefault();
+        callDesktopHost('openExternal', { url: a.href });
+      }
+    });
 
     // Skills Dialog
     $('btn-skills').addEventListener('click', () => { renderSkillsDialog(); $('skills-dialog').showModal(); });
@@ -1568,15 +2306,8 @@
     $('btn-save-custom-skill').addEventListener('click', async () => {
       try {
         const res = await fetch('/api/skills/custom', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: $('cs-name').value.trim(),
-            scope: $('cs-scope').value,
-            description: $('cs-desc').value.trim(),
-            content: $('cs-body').value,
-            activate: true,
-          }),
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: $('cs-name').value.trim(), scope: $('cs-scope').value, description: $('cs-desc').value.trim(), content: $('cs-body').value, activate: true }),
         });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
@@ -1585,21 +2316,14 @@
         $('custom-skill-details').open = false;
         renderSkillsDialog(); renderTopbarMeta();
         showToast(`已创建并启用自定义 Skill：${data.skill.name} ✓`);
-      } catch (err) {
-        showToast(err.message, 3600);
-      }
+      } catch (err) { showToast(err.message, 3600); }
     });
     $('skills-list').addEventListener('click', async (e) => {
       const del = e.target.closest('[data-del-skill]');
       if (!del) return;
-      e.preventDefault();
-      e.stopPropagation();
+      e.preventDefault(); e.stopPropagation();
       const name = del.dataset.delSkill;
-      const res = await fetch('/api/skills/custom/delete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name }),
-      });
+      const res = await fetch('/api/skills/custom/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
       const data = await res.json();
       if (data.ok) { app.skills = data.items; app.activeSkills = data.active; renderSkillsDialog(); renderTopbarMeta(); showToast(`已删除自定义 Skill：${name}`); }
     });
@@ -1609,34 +2333,19 @@
     $('btn-submit-issue').addEventListener('click', async () => {
       try {
         const res = await fetch('/api/issues', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: $('iss-title').value,
-            mode: $('iss-mode').value,
-            severity: $('iss-sev').value,
-            context: $('iss-context').value,
-            notes: $('iss-notes').value,
-          }),
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: $('iss-title').value, mode: $('iss-mode').value, severity: $('iss-sev').value, context: $('iss-context').value, notes: $('iss-notes').value }),
         });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || '记录失败');
-        app.issues = data.issues;
-        $('iss-title').value = ''; $('iss-notes').value = '';
-        renderIssuesDialog(); renderTopbarMeta();
-        showToast(`已记录 ${data.issue.id} 到 usage_issues.md ✓`);
-      } catch (err) {
-        showToast(err.message, 3400);
-      }
+        app.issues = data.issues; $('iss-title').value = ''; $('iss-notes').value = '';
+        renderIssuesDialog(); renderTopbarMeta(); showToast(`已记录 ${data.issue.id} 到 usage_issues.md ✓`);
+      } catch (err) { showToast(err.message, 3400); }
     });
     $('issues-list').addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-toggle-issue]');
       if (!btn) return;
-      const res = await fetch('/api/issues/status', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: btn.dataset.toggleIssue, status: btn.dataset.nextSt }),
-      });
+      const res = await fetch('/api/issues/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: btn.dataset.toggleIssue, status: btn.dataset.nextSt }) });
       const data = await res.json();
       if (data.ok) { app.issues = data.issues; renderIssuesDialog(); renderTopbarMeta(); }
     });
@@ -1659,49 +2368,29 @@
       if (!text) return;
       btn.disabled = true;
       try {
-        const res = await fetch('/api/latex/comments/reply', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ commentId: cid, content: text }),
-        });
+        const res = await fetch('/api/latex/comments/reply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commentId: cid, content: text }) });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || '回复失败');
-        showToast('评论回复已提交 ✓');
-        await loadComments();
-      } catch (err) {
-        showToast(`回复失败：${err.message}`, 3600);
-      } finally {
-        btn.disabled = false;
-      }
+        showToast('评论回复已提交 ✓'); await loadComments();
+      } catch (err) { showToast(`回复失败：${err.message}`, 3600); } finally { btn.disabled = false; }
     });
 
-    // Revision Studio Events
+    // Revision Studio Navigation & Three-Pane Controls
     $('section-nav').addEventListener('click', (e) => {
-      const btn = e.target.closest('.sec-tab');
-      if (!btn) return;
-      app.activeSection = btn.dataset.sec;
-      renderRevisionAll();
+      const btn = e.target.closest('.sec-tab'); if (!btn) return;
+      app.activeSection = btn.dataset.sec; renderRevisionAll();
     });
     $('outline-list').addEventListener('click', (e) => {
-      const btn = e.target.closest('.outline-item');
-      if (!btn) return;
-      app.activeId = btn.dataset.id;
-      app.origZhOpen = false;
-      app.editorFirstForId = null;
-      renderRevOutline();
-      renderRevInspector();
-      $('inspector-scroll').scrollTop = 0;
+      const btn = e.target.closest('.outline-item'); if (!btn) return;
+      app.activeId = btn.dataset.id; app.origZhOpen = false;
+      renderRevOutline(); renderRevInspector(); $('inspector-scroll').scrollTop = 0;
       $('app-shell').dataset.mobile = 'detail';
     });
     $('search-input').addEventListener('input', (e) => {
-      app.revSearch = e.target.value;
-      $('search-clear').hidden = !app.revSearch;
-      renderRevOutline();
-      renderRevInspector();
+      app.revSearch = e.target.value; $('search-clear').hidden = !app.revSearch; renderRevOutline(); renderRevInspector();
     });
     $('search-clear').addEventListener('click', () => {
-      app.revSearch = ''; $('search-input').value = ''; $('search-clear').hidden = true;
-      renderRevOutline(); renderRevInspector();
+      app.revSearch = ''; $('search-input').value = ''; $('search-clear').hidden = true; renderRevOutline(); renderRevInspector();
     });
     $('filter-segment').addEventListener('click', (e) => {
       const b = e.target.closest('button[data-filter]'); if (!b) return;
@@ -1710,80 +2399,109 @@
     });
     $('lang-segment').addEventListener('click', (e) => {
       const b = e.target.closest('button[data-lang]'); if (!b) return;
-      app.revLang = b.dataset.lang; updateSegment($('lang-segment'), 'lang', app.revLang);
+      app.revLang = b.dataset.lang; savePref('pw:revLang', app.revLang);
       renderRevOutline(); renderRevInspector();
     });
     $('view-segment').addEventListener('click', (e) => {
       const b = e.target.closest('button[data-view]'); if (!b) return;
-      app.revView = b.dataset.view; updateSegment($('view-segment'), 'view', app.revView);
+      app.revView = b.dataset.view; savePref('pw:revView', app.revView);
       renderRevInspector();
+    });
+    $('tog-sync-scroll').addEventListener('click', () => {
+      app.syncScroll = !app.syncScroll; savePref('pw:syncScroll', app.syncScroll ? '1' : '0'); applyShellState();
     });
     $('tog-strike').addEventListener('click', () => { app.showStrike = !app.showStrike; $('tog-strike').setAttribute('aria-pressed', String(app.showStrike)); renderRevInspector(); });
     $('tog-tint').addEventListener('click', () => { app.showTint = !app.showTint; $('tog-tint').setAttribute('aria-pressed', String(app.showTint)); renderRevInspector(); });
     $('tog-clean-tex').addEventListener('click', () => { app.cleanTex = !app.cleanTex; $('tog-clean-tex').setAttribute('aria-pressed', String(app.cleanTex)); renderRevInspector(); });
 
+    $('btn-jump-en').addEventListener('click', () => $('en-studio').scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    $('btn-jump-zh').addEventListener('click', () => $('zh-studio').scrollIntoView({ behavior: 'smooth', block: 'start' }));
+
+    // Final Pane Mode Switchers (edit / vs-orig / vs-ai)
+    $('zh-final-mode').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-fmode]'); if (!b) return;
+      app.finalMode.zh = b.dataset.fmode; const it = getRevItem(app.activeId); if (it) renderFinalPaneState(it, 'zh');
+    });
+    $('en-final-mode').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-fmode]'); if (!b) return;
+      app.finalMode.en = b.dataset.fmode; const it = getRevItem(app.activeId); if (it) renderFinalPaneState(it, 'en');
+    });
+
+    // Paragraph Adopt ("采用此段 →") & Full Adopt ("全用 →") & Undo
+    $('diff-canvas').addEventListener('click', (e) => {
+      const adoptBtn = e.target.closest('[data-adopt-lang]');
+      if (adoptBtn) {
+        adoptParagraph(adoptBtn.dataset.adoptLang, adoptBtn.dataset.adoptSide, Number(adoptBtn.dataset.paraIdx));
+      }
+    });
+    $('btn-zh-adopt-orig').addEventListener('click', () => {
+      const it = getRevItem(app.activeId); if (!it) return;
+      if (app.finalMode.zh !== 'edit') app.finalMode.zh = 'edit';
+      applyFinalDraft('zh', getEffectiveOrigZh(it), '已整节采用中文原稿至最终定稿（可点撤销）');
+    });
+    $('btn-zh-adopt-ai').addEventListener('click', () => {
+      const it = getRevItem(app.activeId); if (!it) return;
+      if (app.finalMode.zh !== 'edit') app.finalMode.zh = 'edit';
+      applyFinalDraft('zh', it.rev_zh, '已整节采用 AI 中文拟改至最终定稿（可点撤销）');
+    });
+    $('btn-en-adopt-orig').addEventListener('click', () => {
+      const it = getRevItem(app.activeId); if (!it) return;
+      if (app.finalMode.en !== 'edit') app.finalMode.en = 'edit';
+      applyFinalDraft('en', it.orig_en, '已整节采用原稿 LaTeX（可点撤销）');
+    });
+    $('btn-en-adopt-ai').addEventListener('click', () => {
+      const it = getRevItem(app.activeId); if (!it) return;
+      if (app.finalMode.en !== 'edit') app.finalMode.en = 'edit';
+      applyFinalDraft('en', it.rev_en, '已整节采用 AI 拟改 LaTeX（可点撤销）');
+    });
+    $('btn-zh-undo').addEventListener('click', () => {
+      const it = getRevItem(app.activeId); if (!it) return;
+      const prev = popUndo('zh', it.id);
+      if (prev !== null) applyFinalDraft('zh', prev, '已撤销上一次中文采用操作', false);
+    });
+    $('btn-en-undo').addEventListener('click', () => {
+      const it = getRevItem(app.activeId); if (!it) return;
+      const prev = popUndo('en', it.id);
+      if (prev !== null) applyFinalDraft('en', prev, '已撤销上一次英文采用操作', false);
+    });
+
+    // Copy buttons across 3 panes
+    $('btn-zh-copy-orig').addEventListener('click', () => { const it = getRevItem(app.activeId); if (it) copyToClipboard(getEffectiveOrigZh(it), '已复制中文原稿'); });
+    $('btn-zh-copy-ai').addEventListener('click', () => { const it = getRevItem(app.activeId); if (it) copyToClipboard(it.rev_zh, '已复制 AI 中文拟改'); });
+    $('btn-copy-zh').addEventListener('click', () => copyToClipboard($('zh-inline-editor').value, '已复制最终中文定稿'));
+    $('btn-en-copy-orig').addEventListener('click', () => { const it = getRevItem(app.activeId); if (it) copyToClipboard(it.orig_en, '已复制原稿 LaTeX'); });
+    $('btn-en-copy-ai').addEventListener('click', () => { const it = getRevItem(app.activeId); if (it) copyToClipboard(it.rev_en, '已复制 AI 拟改 LaTeX'); });
+    $('btn-copy-en').addEventListener('click', () => copyToClipboard($('en-inline-editor').value, '已复制最终 LaTeX'));
+    $('btn-rev-skill-prompt').addEventListener('click', () => copyComposedSkillPrompt('revision'));
+
+    // Direct Editing (ZH & EN)
     const commitZhEdit = () => {
       const it = getRevItem(app.activeId); if (!it) return;
-      const val = $('zh-inline-editor').value;
-      const origZh = getEffectiveOrigZh(it);
-      const st = getRevItemState(it.id);
-      const changed = val.trim() !== origZh.trim();
-      const differs = val.trim() !== (it.rev_zh || '').trim();
-      const zhNeedsEnSync = changed && (differs || !it.hasProposal);
-      const nextStatus = changed ? (st.status === 'unchanged' ? 'pending' : st.status) : (st.rev_en.trim() === it.orig_en.trim() ? 'unchanged' : st.status);
-      queueRevSave(it.id, { rev_zh: val, zhNeedsEnSync, zhEditedAt: nowIso(), status: nextStatus });
-      autoResize($('zh-inline-editor'));
-      renderZhDiffOnly(it);
-      renderRevStats();
-      renderRevOutline();
+      applyFinalDraft('zh', $('zh-inline-editor').value, '', false);
     };
     $('zh-inline-editor').addEventListener('compositionstart', () => { app.isComposingZh = true; });
     $('zh-inline-editor').addEventListener('compositionend', () => { app.isComposingZh = false; commitZhEdit(); });
-    $('zh-inline-editor').addEventListener('input', () => { autoResize($('zh-inline-editor')); if (!app.isComposingZh) commitZhEdit(); });
+    $('zh-inline-editor').addEventListener('input', () => { autoResizePaneTextarea($('zh-inline-editor')); if (!app.isComposingZh) commitZhEdit(); });
 
-    $('btn-load-orig-zh').addEventListener('click', () => {
+    $('en-inline-editor').addEventListener('input', (e) => {
       const it = getRevItem(app.activeId); if (!it) return;
-      const origZh = getEffectiveOrigZh(it);
-      $('zh-inline-editor').value = origZh;
-      queueRevSave(it.id, { rev_zh: origZh, zhNeedsEnSync: false });
-      renderZhDiffOnly(it); renderRevStats(); renderRevOutline();
-      showToast('已载入中文原文');
+      autoResizePaneTextarea(e.target);
+      applyFinalDraft('en', e.target.value, '', false);
     });
-    $('btn-load-ai-zh').addEventListener('click', () => {
-      const it = getRevItem(app.activeId); if (!it) return;
-      $('zh-inline-editor').value = it.rev_zh;
-      queueRevSave(it.id, { rev_zh: it.rev_zh, zhNeedsEnSync: getRevItemState(it.id).rev_en.trim() !== it.rev_en.trim() });
-      renderZhDiffOnly(it); renderRevStats(); renderRevOutline();
-      showToast('已恢复拟改中文初稿');
-    });
+
     $('btn-toggle-orig-zh').addEventListener('click', () => { app.origZhOpen = !app.origZhOpen; renderRevInspector(); if (app.origZhOpen) $('orig-zh-editor').focus(); });
     $('orig-zh-editor').addEventListener('input', (e) => {
       const it = getRevItem(app.activeId); if (!it) return;
-      queueRevSave(it.id, { orig_zh: e.target.value });
-      renderZhDiffOnly(it);
+      queueRevSave(it.id, { orig_zh: e.target.value }); renderReferencePanes(it, 'zh'); renderFinalPaneState(it, 'zh');
     });
     $('btn-reset-orig-zh').addEventListener('click', () => {
       const it = getRevItem(app.activeId); if (!it) return;
-      $('orig-zh-editor').value = it.orig_zh; queueRevSave(it.id, { orig_zh: '' }); renderZhDiffOnly(it);
-    });
-    $('btn-toggle-en-edit').addEventListener('click', () => { app.enEditOpen = !app.enEditOpen; renderRevInspector(); if (app.enEditOpen) $('en-inline-editor').focus(); });
-    $('en-inline-editor').addEventListener('input', (e) => {
-      const it = getRevItem(app.activeId); if (!it) return;
-      const st = getRevItemState(it.id);
-      queueRevSave(it.id, { rev_en: e.target.value, zhNeedsEnSync: false, enSyncedAt: nowIso(), status: st.status === 'unchanged' ? 'pending' : st.status });
-      autoResize(e.target, 145); renderEnDiffOnly(it); renderZhDiffOnly(it); renderRevStats(); renderRevOutline();
-    });
-    $('btn-reset-en').addEventListener('click', () => {
-      const it = getRevItem(app.activeId); if (!it) return;
-      $('en-inline-editor').value = it.rev_en; queueRevSave(it.id, { rev_en: it.rev_en }); renderEnDiffOnly(it); renderRevStats();
+      $('orig-zh-editor').value = it.orig_zh; queueRevSave(it.id, { orig_zh: '' }); renderReferencePanes(it, 'zh'); renderFinalPaneState(it, 'zh');
     });
     $('btn-mark-en-synced').addEventListener('click', () => {
       const it = getRevItem(app.activeId); if (!it) return;
       queueRevSave(it.id, { zhNeedsEnSync: false, enSyncedAt: nowIso() }); renderRevisionAll(); showToast('已清除待同步英文标记');
     });
-    $('btn-copy-zh').addEventListener('click', () => copyToClipboard($('zh-inline-editor').value, '已复制中文内容'));
-    $('btn-copy-en').addEventListener('click', () => copyToClipboard($('en-inline-editor').value, '已复制英文 LaTeX'));
-    $('btn-rev-skill-prompt').addEventListener('click', () => copyComposedSkillPrompt('revision'));
 
     $('owner-note').addEventListener('input', (e) => {
       const it = getRevItem(app.activeId); if (!it) return;
@@ -1793,8 +2511,7 @@
     });
     const setRevStatus = (status) => {
       const it = getRevItem(app.activeId); if (!it) return;
-      queueRevSave(it.id, { status });
-      renderRevisionAll();
+      queueRevSave(it.id, { status }); renderRevisionAll();
       showToast(`${it.code}：${(REV_STATUS_META[status] || {}).label || status}`);
     };
     $('btn-mark-approved').addEventListener('click', () => setRevStatus('approved'));
@@ -1807,31 +2524,26 @@
       });
       if (!targets.length) return showToast('当前列表没有待确认修订');
       targets.forEach((it) => queueRevSave(it.id, { status: 'approved' }));
-      renderRevisionAll();
-      showToast(`已将 ${targets.length} 处修订标为已确认 ✓`);
+      renderRevisionAll(); showToast(`已将 ${targets.length} 处修订标为已确认 ✓`);
     });
+
     const stepRev = (delta) => {
       const visible = getVisibleRevItems();
       const idx = visible.findIndex((x) => x.id === app.activeId);
       const next = visible[idx + delta];
       if (!next) return;
-      app.activeId = next.id; app.origZhOpen = false; app.editorFirstForId = null;
+      app.activeId = next.id; app.origZhOpen = false;
       renderRevOutline(); renderRevInspector(); $('inspector-scroll').scrollTop = 0;
     };
     $('btn-prev').addEventListener('click', () => stepRev(-1));
     $('btn-next').addEventListener('click', () => stepRev(1));
-    $('diff-canvas').addEventListener('click', (e) => {
-      const btn = e.target.closest('.btn-copy');
-      if (btn) copyToClipboard(btn.dataset.copyText || '', '已复制');
-    });
 
-    // Reverse Bridge Jump (Revision -> Rebuttal)
     $('ins-linked-rebuttals').addEventListener('click', (e) => {
       const b = e.target.closest('[data-jump-rebuttal-pt]');
       if (b) jumpToRebuttalComment(b.dataset.jumpRebuttalRev, b.dataset.jumpRebuttalPt);
     });
 
-    // Revision Topbar Actions
+    // Topbar Revision Actions
     $('btn-sync').addEventListener('click', syncFromLatex);
     $('btn-pdf').addEventListener('click', openPdfModal);
     $('btn-push').addEventListener('click', openPushDialog);
@@ -1857,17 +2569,18 @@
       copyToClipboard(`请通过 Paper Workbench MCP 读取 revision_list_zh_sync_queue 中的中文改动（${codes}）${sk}，精确同步为学术英文 LaTeX 并调用 revision_propose_edit 写回工作台。`, '已复制同步口令 ✓');
     });
 
-    // Popover Menus
-    $('btn-more').addEventListener('click', (e) => { e.stopPropagation(); $('more-menu').hidden = !$('more-menu').hidden; });
-    $('reb-btn-backup').addEventListener('click', (e) => { e.stopPropagation(); $('reb-backup-menu').hidden = !$('reb-backup-menu').hidden; });
-    document.addEventListener('click', () => { $('more-menu').hidden = true; $('reb-backup-menu').hidden = true; });
+    $('btn-more').addEventListener('click', (e) => { e.stopPropagation(); $('project-popover').hidden = true; $('more-menu').hidden = !$('more-menu').hidden; });
+    $('reb-btn-backup').addEventListener('click', (e) => { e.stopPropagation(); $('project-popover').hidden = true; $('reb-backup-menu').hidden = !$('reb-backup-menu').hidden; });
+    document.addEventListener('click', () => {
+      $('more-menu').hidden = true;
+      $('reb-backup-menu').hidden = true;
+      $('project-popover').hidden = true;
+      $('btn-topbar-project').setAttribute('aria-expanded', 'false');
+    });
 
     $('act-history').addEventListener('click', () => {
       $('history-body').innerHTML = app.pushHistory.length ? app.pushHistory.map((h) => `
-        <div class="history-item">
-          <div class="history-top"><span>${escHtml(h.localTime || h.pushedAt)} · ${escHtml(h.backend || '')}</span><span class="status-pill ${h.compileStatus === 'success' ? 'status-approved' : 'status-needs_work'}">${escHtml(h.compileStatus || '-')}</span></div>
-          <div class="history-sub">推送段落：<b>${escHtml((h.appliedCodes || []).join('、') || '无')}</b> · 快照：${escHtml(h.versionComment || '-')}</div>
-        </div>
+        <div class="history-item"><div class="history-top"><span>${escHtml(h.localTime || h.pushedAt)} · ${escHtml(h.backend || '')}</span><span class="status-pill ${h.compileStatus === 'success' ? 'status-approved' : 'status-needs_work'}">${escHtml(h.compileStatus || '-')}</span></div><div class="history-sub">推送段落：<b>${escHtml((h.appliedCodes || []).join('、') || '无')}</b> · 快照：${escHtml(h.versionComment || '-')}</div></div>
       `).join('') : `<div class="unchanged-banner">暂无推送记录。</div>`;
       $('history-dialog').showModal();
     });
@@ -1877,7 +2590,7 @@
       for (const it of app.manuscript.items) {
         if (!it.hasProposal && !hasEffectiveChange(it)) continue;
         const st = getRevItemState(it.id);
-        lines.push(`## ${it.code} · ${it.title} [${(REV_STATUS_META[st.status] || {}).label || st.status}]`, '', '### 中文修订', st.rev_zh, '', '### English LaTeX', '```latex', st.rev_en, '```', '');
+        lines.push(`## ${it.code} · ${it.title} [${(REV_STATUS_META[st.status] || {}).label || st.status}]`, '', '### 中文最终定稿', st.rev_zh, '', '### English LaTeX', '```latex', st.rev_en, '```', '');
         if (st.ownerNote.trim()) lines.push(`> 批注：${st.ownerNote.trim()}`, '');
       }
       downloadFile(`Revision_Report_${fileStamp()}.md`, lines.join('\n'), 'text/markdown;charset=utf-8');
@@ -1899,87 +2612,50 @@
       if (res.ok) { await loadBootstrap(); showToast('已重载稿件目录 ✓'); }
     });
 
-    // Rebuttal Studio Events
+    // Rebuttal Events
     $('reb-reviewer-nav').addEventListener('click', (e) => {
       const b = e.target.closest('[data-reb-reviewer]'); if (!b) return;
       app.rebState.activeReviewer = b.dataset.rebReviewer;
       app.rebState.summaryReviewer = b.dataset.rebReviewer;
-      const firstPt = rebPoints().find((p) => p.reviewer === b.dataset.rebReviewer);
-      app.rebState.activeId = firstPt?.id || '';
+      app.rebState.activeId = rebPoints().find((p) => p.reviewer === b.dataset.rebReviewer)?.id || '';
       renderRebuttalAll(); queueRebSave();
     });
     $('reb-search-input').addEventListener('input', (e) => { app.rebSearch = e.target.value; renderRebLeft(); });
     $('reb-search-clear').addEventListener('click', () => { app.rebSearch = ''; $('reb-search-input').value = ''; renderRebLeft(); });
-    $('reb-filter-control').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-reb-filter]'); if (!b) return;
-      app.rebState.filter = b.dataset.rebFilter; renderRebLeft(); queueRebSave();
-    });
-    $('reb-lang-control').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-reb-lang]'); if (!b) return;
-      app.rebState.language = b.dataset.rebLang; renderRebLeft(); queueRebSave();
-    });
+    $('reb-filter-control').addEventListener('click', (e) => { const b = e.target.closest('[data-reb-filter]'); if (!b) return; app.rebState.filter = b.dataset.rebFilter; renderRebLeft(); queueRebSave(); });
+    $('reb-lang-control').addEventListener('click', (e) => { const b = e.target.closest('[data-reb-lang]'); if (!b) return; app.rebState.language = b.dataset.rebLang; renderRebLeft(); queueRebSave(); });
     $('reb-review-list').addEventListener('click', (e) => {
-      const jumpBtn = e.target.closest('[data-jump-rev]');
-      if (jumpBtn) { jumpToRevisionItem(jumpBtn.dataset.jumpRev); return; }
-      const linkBtn = e.target.closest('[data-link-point]');
-      if (linkBtn) { openLinkRevisionDialog(linkBtn.dataset.linkPoint); return; }
+      const jumpBtn = e.target.closest('[data-jump-rev]'); if (jumpBtn) { jumpToRevisionItem(jumpBtn.dataset.jumpRev); return; }
+      const linkBtn = e.target.closest('[data-link-point]'); if (linkBtn) { openLinkRevisionDialog(linkBtn.dataset.linkPoint); return; }
       const cpBtn = e.target.closest('[data-copy-pt]');
       if (cpBtn) {
         const p = rebPoints().find((x) => x.id === cpBtn.dataset.copyPt); if (!p) return;
         const l = cpBtn.dataset.copyLang;
-        const text = l === 'en' ? p.original_en : (l === 'zh' ? p.original_zh : [p.original_en, p.original_zh].filter(Boolean).join('\n\n'));
-        copyToClipboard(text, '已复制审稿意见 ✓');
+        copyToClipboard(l === 'en' ? p.original_en : (l === 'zh' ? p.original_zh : [p.original_en, p.original_zh].filter(Boolean).join('\n\n')), '已复制审稿意见 ✓');
         return;
       }
-      const sel = window.getSelection();
-      if (sel && !sel.isCollapsed && sel.toString()) return;
+      const sel = window.getSelection(); if (sel && !sel.isCollapsed && sel.toString()) return;
       const card = e.target.closest('.review-card');
-      if (card) {
-        app.rebState.activeId = card.dataset.pointId;
-        renderRebLeft();
-        queueRebSave();
-      }
+      if (card) { app.rebState.activeId = card.dataset.pointId; renderRebLeft(); queueRebSave(); }
     });
-    $('reb-linked-summary-chips').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-jump-rev]');
-      if (b) jumpToRevisionItem(b.dataset.jumpRev);
-    });
+    $('reb-linked-summary-chips').addEventListener('click', (e) => { const b = e.target.closest('[data-jump-rev]'); if (b) jumpToRevisionItem(b.dataset.jumpRev); });
     $('btn-save-rev-links').addEventListener('click', async () => {
       const ids = [...$('link-rev-checklist').querySelectorAll('input[type="checkbox"]:checked')].map((x) => x.value);
       try {
-        const res = await fetch('/api/rebuttal/link-revision', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pointId: app.linkingPointId, revisionIds: ids, mode: 'set' }),
-        });
+        const res = await fetch('/api/rebuttal/link-revision', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pointId: app.linkingPointId, revisionIds: ids, mode: 'set' }) });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || '关联失败');
-        app.rebData = data.data;
-        app.rebState = data.state;
-        if (data.bridge) app.bridge = data.bridge;
-        $('link-rev-dialog').close();
-        renderRebuttalAll();
-        showToast(`已更新 ${app.linkingPointId} 的论文段落关联（${ids.length} 处）✓`);
-      } catch (err) {
-        showToast(err.message, 3600);
-      }
+        app.rebData = data.data; app.rebState = data.state; if (data.bridge) app.bridge = data.bridge;
+        $('link-rev-dialog').close(); renderRebuttalAll(); showToast(`已更新 ${app.linkingPointId} 的论文段落关联（${ids.length} 处）✓`);
+      } catch (err) { showToast(err.message, 3600); }
     });
     $('reb-copy-all').addEventListener('click', () => {
       const pts = rebPoints().filter((p) => p.reviewer === app.rebState.activeReviewer);
       const lang = app.rebState.language || 'both';
-      const txt = pts.map((p) => `${p.id} · ${p.title}\n\n${[lang !== 'zh' ? p.original_en : '', lang !== 'en' ? p.original_zh : ''].filter(Boolean).join('\n\n')}`).join('\n\n────────────────\n\n');
-      copyToClipboard(txt, '已复制此审稿人全部意见 ✓');
+      copyToClipboard(pts.map((p) => `${p.id} · ${p.title}\n\n${[lang !== 'zh' ? p.original_en : '', lang !== 'en' ? p.original_zh : ''].filter(Boolean).join('\n\n')}`).join('\n\n────────────────\n\n'), '已复制此审稿人全部意见 ✓');
     });
-    $('reb-jump-selected').addEventListener('click', () => {
-      const card = $('reb-review-list').querySelector(`[data-point-id="${CSS.escape(app.rebState.activeId || '')}"]`);
-      card?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    });
-
-    $('reb-editor-mode-control').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-reb-mode]'); if (!b) return;
-      app.rebState.editorMode = b.dataset.rebMode;
-      renderRebEditor(); queueRebSave();
-    });
+    $('reb-jump-selected').addEventListener('click', () => $('reb-review-list').querySelector(`[data-point-id="${CSS.escape(app.rebState.activeId || '')}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+    $('reb-editor-mode-control').addEventListener('click', (e) => { const b = e.target.closest('[data-reb-mode]'); if (!b) return; app.rebState.editorMode = b.dataset.rebMode; renderRebEditor(); queueRebSave(); });
     $('reb-open-translation').addEventListener('click', () => { app.rebState.editorMode = 'summary'; renderRebEditor(); queueRebSave(); });
     $('btn-reb-skill-prompt').addEventListener('click', () => copyComposedSkillPrompt('rebuttal'));
 
@@ -2001,8 +2677,7 @@
 
     $('reb-summary-reviewer-nav').addEventListener('click', (e) => {
       const b = e.target.closest('[data-reb-sum-rev]'); if (!b) return;
-      app.rebState.activeReviewer = b.dataset.rebSumRev;
-      app.rebState.summaryReviewer = b.dataset.rebSumRev;
+      app.rebState.activeReviewer = b.dataset.rebSumRev; app.rebState.summaryReviewer = b.dataset.rebSumRev;
       renderRebuttalAll(); queueRebSave();
     });
     const updateRebSummaryField = (field, val) => {
@@ -2012,9 +2687,7 @@
     };
     $('reb-summary-en').addEventListener('input', (e) => updateRebSummaryField('en', e.target.value));
     $('reb-summary-zh').addEventListener('input', (e) => updateRebSummaryField('zh', e.target.value));
-    $('reb-copy-summary-en').addEventListener('click', () => {
-      if (charCount($('reb-summary-en').value) <= rebLimit()) copyToClipboard($('reb-summary-en').value, '已复制英文提交稿 ✓');
-    });
+    $('reb-copy-summary-en').addEventListener('click', () => { if (charCount($('reb-summary-en').value) <= rebLimit()) copyToClipboard($('reb-summary-en').value, '已复制英文提交稿 ✓'); });
     $('reb-copy-summary-zh').addEventListener('click', () => copyToClipboard($('reb-summary-zh').value, '已复制中文对照 ✓'));
     $('reb-generate-summary').addEventListener('click', startCodexConsolidation);
     $('reb-export-summary').addEventListener('click', () => {
@@ -2028,14 +2701,12 @@
       const b = e.target.closest('[data-restore-sum]'); if (!b) return;
       const who = app.rebState.summaryReviewer || app.rebState.activeReviewer;
       const old = rebSummaryFor(who);
-      const cand = old.history?.[Number(b.dataset.restoreSum)];
-      if (!cand) return;
+      const cand = old.history?.[Number(b.dataset.restoreSum)]; if (!cand) return;
       const nextHist = [{ en: old.en, zh: old.zh, updatedAt: old.updatedAt, sourceSignature: old.sourceSignature, label: '恢复历史版前的稿件' }, ...old.history].slice(0, 20);
       app.rebState.summaries[who] = { ...old, en: cand.en, zh: cand.zh, sourceSignature: cand.sourceSignature, updatedAt: nowIso(), history: nextHist };
       renderRebSummary(); queueRebSave(); showToast('已恢复该历史版本 ✓');
     });
 
-    // Rebuttal Materials & Backups & Offline HTML Export
     $('reb-btn-materials').addEventListener('click', openRebMaterialsDialog);
     $('reb-empty-add').addEventListener('click', openRebMaterialsDialog);
     $('reb-mat-reviewer').addEventListener('change', fillRebMaterialOptions);
@@ -2045,8 +2716,7 @@
         const proj = structuredClone(app.rebData.project);
         proj.title = $('reb-project-title').value.trim() || 'Paper Workbench · Rebuttal';
         proj.characterLimit = Number($('reb-project-limit').value) || 1500;
-        await saveRebProjectToServer(proj);
-        showToast('项目设置已保存 ✓');
+        await saveRebProjectToServer(proj); showToast('项目设置已保存 ✓');
       } catch (err) { $('reb-project-message').textContent = err.message; }
     });
     $('reb-save-material').addEventListener('click', async () => {
@@ -2067,41 +2737,25 @@
         const item = {
           ...(old || {}),
           id: old?.id || `${who}-${sec}${String(n).padStart(2, '0')}`,
-          reviewer: who,
-          section: sec,
-          title: $('reb-mat-title').value.trim() || `意见 ${n}`,
-          original_en: $('reb-mat-en').value,
-          original_zh: $('reb-mat-zh').value,
+          reviewer: who, section: sec, title: $('reb-mat-title').value.trim() || `意见 ${n}`,
+          original_en: $('reb-mat-en').value, original_zh: $('reb-mat-zh').value,
           linkedRevisions: old?.linkedRevisions || [],
         };
         if (!item.original_en.trim() && !item.original_zh.trim()) throw new Error('请至少填写英文或中文审稿意见。');
-        if (old) proj.points[proj.points.indexOf(old)] = item;
-        else proj.points.push(item);
+        if (old) proj.points[proj.points.indexOf(old)] = item; else proj.points.push(item);
         const nextSt = { ...app.rebState, activeReviewer: who, activeId: item.id, summaryReviewer: who };
         await saveRebProjectToServer(proj, nextSt);
-        $('reb-project-dialog').close();
-        showToast(`已保存意见 ${item.id} ✓`);
+        $('reb-project-dialog').close(); showToast(`已保存意见 ${item.id} ✓`);
       } catch (err) { $('reb-project-message').textContent = err.message; }
     });
-    $('reb-export-materials').addEventListener('click', () => {
-      downloadFile(`rebuttal_materials_${fileStamp()}.json`, JSON.stringify(app.rebData.project, null, 2), 'application/json;charset=utf-8');
-      showToast('已导出审稿材料 JSON ✓');
-    });
+    $('reb-export-materials').addEventListener('click', () => { downloadFile(`rebuttal_materials_${fileStamp()}.json`, JSON.stringify(app.rebData.project, null, 2), 'application/json;charset=utf-8'); showToast('已导出审稿材料 JSON ✓'); });
     $('reb-import-materials-trigger').addEventListener('click', () => $('reb-import-materials').click());
     $('reb-import-materials').addEventListener('change', async (e) => {
       const f = e.target.files?.[0]; e.target.value = ''; if (!f) return;
-      try {
-        const raw = JSON.parse(await f.text());
-        await saveRebProjectToServer(raw);
-        $('reb-project-dialog').close();
-        showToast('审稿材料导入成功 ✓');
-      } catch (err) { $('reb-project-message').textContent = err.message; }
+      try { await saveRebProjectToServer(JSON.parse(await f.text())); $('reb-project-dialog').close(); showToast('审稿材料导入成功 ✓'); }
+      catch (err) { $('reb-project-message').textContent = err.message; }
     });
-
-    $('reb-export-backup').addEventListener('click', () => {
-      downloadFile(`rebuttal_backup_${fileStamp()}.json`, JSON.stringify({ ...app.rebState, project: app.rebData.project, exportedAt: nowIso() }, null, 2), 'application/json;charset=utf-8');
-      showToast('已下载 Rebuttal 写作备份 ✓');
-    });
+    $('reb-export-backup').addEventListener('click', () => { downloadFile(`rebuttal_backup_${fileStamp()}.json`, JSON.stringify({ ...app.rebState, project: app.rebData.project, exportedAt: nowIso() }, null, 2), 'application/json;charset=utf-8'); showToast('已下载 Rebuttal 写作备份 ✓'); });
     $('reb-import-trigger').addEventListener('click', () => $('reb-import-backup').click());
     $('reb-import-backup').addEventListener('change', async (e) => {
       const f = e.target.files?.[0]; e.target.value = ''; if (!f) return;
@@ -2112,15 +2766,8 @@
         showToast('Rebuttal 备份已恢复 ✓');
       } catch (err) { showToast(`恢复失败：${err.message}`, 3600); }
     });
-    $('reb-download-html').addEventListener('click', () => {
-      window.location.href = '/api/rebuttal/export/html';
-      showToast('正在下载离线单文件 HTML 网页 ✓');
-    });
-
-    $('reb-btn-export').addEventListener('click', () => {
-      $('reb-export-reviewer-name').textContent = app.rebState.activeReviewer || '';
-      $('reb-export-dialog').showModal();
-    });
+    $('reb-download-html').addEventListener('click', () => { window.location.href = '/api/rebuttal/export/html'; showToast('正在下载离线单文件 HTML 网页 ✓'); });
+    $('reb-btn-export').addEventListener('click', () => { $('reb-export-reviewer-name').textContent = app.rebState.activeReviewer || ''; $('reb-export-dialog').showModal(); });
     $('reb-confirm-export').addEventListener('click', () => {
       const scope = document.querySelector('[name="reb-export-scope"]:checked').value;
       const targets = rebReviewers().filter((r) => scope === 'all' || r.id === app.rebState.activeReviewer);
@@ -2130,8 +2777,7 @@
       const incComments = $('reb-export-include-comments').checked;
       const out = ['# Rebuttal Responses', ''];
       for (const r of targets) {
-        const d = rebDraftFor(r.id);
-        const s = rebSummaryFor(r.id);
+        const d = rebDraftFor(r.id); const s = rebSummaryFor(r.id);
         out.push(`## ${r.label} (${r.id}) [${REB_STATUS_LABEL[d.status] || d.status}]`, '');
         if (incComments) {
           for (const p of rebPoints().filter((x) => x.reviewer === r.id)) {
@@ -2144,28 +2790,29 @@
         if (incZh) out.push('### 中文最终版', '', d.zh || '(empty)', '', '### 工作区', '', d.workspace || '', '', '### 英文回复中文对照', '', s.zh || '', '');
       }
       downloadFile(`Rebuttal_${scope === 'current' ? app.rebState.activeReviewer : 'All'}_${fileStamp()}.md`, out.join('\n'), 'text/markdown;charset=utf-8');
-      $('reb-export-dialog').close();
-      showToast('已导出 Rebuttal Markdown ✓');
+      $('reb-export-dialog').close(); showToast('已导出 Rebuttal Markdown ✓');
     });
 
-    // Dialog close buttons & Mobile toggles
-    document.addEventListener('click', (e) => {
-      const b = e.target.closest('[data-close]');
-      if (b) $(b.dataset.close)?.close();
-    });
+    // Dialog close buttons, Mobile toggles, Sync Scroll, Peer Hover, Keyboard shortcuts
+    document.addEventListener('click', (e) => { const b = e.target.closest('[data-close]'); if (b) $(b.dataset.close)?.close(); });
     $('mob-list').addEventListener('click', () => { $('app-shell').dataset.mobile = 'list'; });
     $('mob-detail').addEventListener('click', () => { $('app-shell').dataset.mobile = 'detail'; });
     $('reb-mob-reviews').addEventListener('click', () => { $('app-shell').dataset.mobile = 'list'; });
     $('reb-mob-editor').addEventListener('click', () => { $('app-shell').dataset.mobile = 'detail'; });
 
-    // Keyboard shortcuts
+    wireSyncScroll('zh');
+    wireSyncScroll('en');
+    wirePeerHover('zh-tri-stage');
+    wirePeerHover('en-tri-stage');
+
     document.addEventListener('keydown', (e) => {
       if (e.altKey && e.key === '1') { e.preventDefault(); setAppMode('revision'); return; }
       if (e.altKey && e.key === '2') { e.preventDefault(); setAppMode('rebuttal'); return; }
       if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (app.mode === 'revision') {
-        if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); stepRev(1); }
+        if (e.key === '[') { e.preventDefault(); $('btn-toggle-sidebar').click(); }
+        else if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); stepRev(1); }
         else if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); stepRev(-1); }
         else if (e.key === 'a' || e.key === 'A') { e.preventDefault(); setRevStatus('approved'); }
         else if (e.key === 'n' || e.key === 'N') { e.preventDefault(); setRevStatus('needs_work'); $('owner-note').focus(); }
@@ -2173,42 +2820,19 @@
     });
   }
 
-  // =========================================================================
-  // BOOTSTRAP
-  // =========================================================================
   async function loadBootstrap() {
     setSaveStatus('busy', '正在加载工作台…');
     try {
       const res = await fetch('/api/bootstrap', { cache: 'no-store' });
       const data = await res.json();
-      app.manuscript = data.manuscript;
-      app.revState = data.revisionState;
-      app.pushHistory = data.pushHistory || [];
-      app.latex = data.latex || app.latex;
-      app.rebData = data.rebuttal?.data;
-      app.rebState = data.rebuttal?.state;
-      app.rebCaps = data.rebuttal?.capabilities || app.rebCaps;
-      app.skills = data.skills?.items || [];
-      app.activeSkills = data.skills?.active || [];
-      app.issues = data.issues || [];
-      app.bridge = data.bridge || { revisionStatus: {}, byRevision: {} };
-
-      const allItems = app.manuscript?.items || [];
-      if (!app.activeId || !allItems.some((x) => x.id === app.activeId)) {
-        const firstProp = allItems.find((x) => x.hasProposal) || allItems[0];
-        app.activeId = firstProp ? firstProp.id : '';
-      }
-
-      renderTopbarMeta();
-      let savedMode = 'revision';
-      try { const m = localStorage.getItem('pw:lastMode'); if (m === 'revision' || m === 'rebuttal') savedMode = m; } catch (_) {}
-      setAppMode(savedMode);
+      applyBootstrapPayload(data);
+      const savedMode = readPref('pw:lastMode', 'revision');
+      setAppMode(savedMode === 'rebuttal' ? 'rebuttal' : 'revision');
       setSaveStatus('ok', '已自动保存');
-
-      // Resume polling any in-flight Codex rebuttal jobs
       for (const [who, job] of Object.entries(app.rebState?.generationJobs || {})) {
         if (job?.id) pollCodexJob(who, job.id);
       }
+      refreshTexLiteCatalog(true);
     } catch (err) {
       setSaveStatus('error', '连接失败');
       showToast(`加载失败：${err.message}`, 4500);
